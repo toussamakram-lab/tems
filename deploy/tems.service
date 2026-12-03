@@ -1,0 +1,62 @@
+# TEMS - Tactical Edge Mission-Aware Sentinel (systemd unit)
+#
+# Install (see docs/quickstart.md, "Deploy as a service"):
+#   sudo install -m 0644 deploy/tems.service /etc/systemd/system/tems.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now tems
+#
+# Expects TEMS in /opt/tems/.venv and its config in /etc/tems/. State (models,
+# audit log, evidence) lives in /var/lib/tems, created by systemd (mode 0700).
+# Responses are DRY RUN: add --execute (and --allow-host <C2 relay>) to
+# ExecStart only after tuning the policy on this device.
+
+[Unit]
+Description=TEMS Tactical Edge Mission-Aware Sentinel
+Documentation=file:///opt/tems/docs/quickstart.md
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+Environment=TEMS_CONFIG=/etc/tems/policy_rules.yaml
+Environment=TEMS_BLOCKLIST=/etc/tems/blocklist.txt
+Environment=TEMS_MODEL_DIR=/var/lib/tems/models
+Environment=TEMS_AUDIT_LOG=/var/lib/tems/tems_audit.jsonl
+# Encrypt the audit log at rest: sudo tems generate-key -o /etc/tems/audit.key
+# then uncomment (the key file must be readable by root only):
+#Environment=TEMS_AUDIT_KEY_FILE=/etc/tems/audit.key
+WorkingDirectory=/var/lib/tems
+ExecStart=/opt/tems/.venv/bin/tems run --phase transit --no-dashboard --log-level INFO --evidence-dir /var/lib/tems/evidence
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+# Root is needed for iptables/tc/kill with --execute; everything else is locked down.
+User=root
+StateDirectory=tems
+StateDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_KILL CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+# /run: iptables takes its lock in /run/xtables.lock
+ReadWritePaths=/var/lib/tems /run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+# MemoryDenyWriteExecute is left off: SHAP's numba JIT needs writable+executable memory.
+
+[Install]
+WantedBy=multi-user.target

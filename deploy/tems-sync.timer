@@ -1,0 +1,13 @@
+# Try to forward the audit log every 5 minutes; harmless when the link is down.
+
+[Unit]
+Description=Run TEMS audit sync every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

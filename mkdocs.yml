@@ -1,0 +1,47 @@
+site_name: TEMS — Tactical Edge Mission-Aware Sentinel
+site_description: Offline-first, explainable, mission-aware security agent for tactical edge devices.
+site_url: https://toussamakram-lab.github.io/tems/
+repo_url: https://github.com/toussamakram-lab/tems
+repo_name: toussamakram-lab/tems
+copyright: Apache License 2.0
+
+theme:
+  name: material
+  palette:
+    - scheme: slate
+      primary: indigo
+      accent: red
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+    - scheme: default
+      primary: indigo
+      accent: red
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+  features:
+    - navigation.instant
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+
+nav:
+  - Overview: index.md
+  - Quick start: quickstart.md
+  - Writing plugins: plugins.md
+  - Threat model: threat_model.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true

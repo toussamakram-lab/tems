@@ -1,0 +1,25 @@
+# TEMS store-and-forward audit sync (run by tems-sync.timer).
+# Exit code 75 means "link down, entries queued": a normal DDIL outcome, not a failure.
+
+[Unit]
+Description=TEMS audit log store-and-forward sync
+After=network.target
+
+[Service]
+Type=oneshot
+Environment=TEMS_AUDIT_LOG=/var/lib/tems/tems_audit.jsonl
+# Sync forwards stored records as-is: encrypted entries stay encrypted and need no key here.
+# Set the real C2 and switch to --transport http when one exists; the token goes in
+# /etc/tems/sync.env as TEMS_SYNC_TOKEN=... (mode 0600).
+Environment=TEMS_C2_URL=https://c2.military.local/api/audit
+EnvironmentFile=-/etc/tems/sync.env
+ExecStart=/opt/tems/.venv/bin/tems sync --transport mock
+SuccessExitStatus=75
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tems
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

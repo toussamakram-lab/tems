@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TEMS · Commander's Dashboard</title>
+  <script src="{{ tailwind }}" nonce="{{ nonce }}"></script>
+  <style>
+    /* Minimal fallback so the page stays readable when the Tailwind CDN is
+       unreachable (DDIL). Tailwind's utility classes override these. */
+    body { background: #0b1120; color: #e2e8f0; font-family: system-ui, sans-serif; margin: 0; }
+    main { max-width: 80rem; margin: 0 auto; padding: 1.5rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+    th, td { text-align: left; padding: .5rem; border-bottom: 1px solid #1e293b; vertical-align: top; }
+    .card { border: 1px solid #1e293b; border-radius: .75rem; padding: 1rem; }
+    .mono { font-family: ui-monospace, monospace; }
+  </style>
+</head>
+<body class="h-full bg-slate-950 text-slate-200 antialiased">
+<main class="mx-auto max-w-7xl p-6 space-y-6">
+
+  <header class="flex flex-wrap items-center justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight text-white">TEMS <span class="text-slate-400 font-normal">Commander's Dashboard</span></h1>
+      <p class="text-sm text-slate-400">Tactical Edge Mission-Aware Sentinel v{{ version }} · <span id="audit-path" class="mono"></span></p>
+    </div>
+    <div class="flex items-center gap-3">
+      <span class="text-sm text-slate-400">Mission phase</span>
+      <span id="phase" class="rounded-md bg-amber-500/15 px-3 py-1 text-lg font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-500/40">—</span>
+    </div>
+  </header>
+
+  <section id="chain" class="card rounded-xl p-6 text-center ring-2" style="background:#334155">
+    <div id="chain-title" class="text-3xl font-black tracking-widest text-white">CHECKING AUDIT CHAIN…</div>
+    <div id="chain-detail" class="mt-1 text-sm text-white/80 mono"></div>
+  </section>
+
+  <section id="cooldown" hidden class="card rounded-xl p-4 text-center ring-2 ring-amber-400" style="background:#78350f">
+    <div class="text-xl font-black tracking-widest text-amber-100">⏸ COOLDOWN ACTIVE: HIGH ANOMALY RATE</div>
+    <div id="cooldown-detail" class="mt-1 text-sm text-amber-100/90"></div>
+  </section>
+
+  <section class="grid grid-cols-2 gap-4 md:grid-cols-6">
+    <div class="card rounded-xl bg-slate-900 p-4 ring-1 ring-slate-800"><div class="text-xs uppercase text-slate-400">Anomalies</div><div id="stat-anomalies" class="text-3xl font-bold text-red-400">0</div></div>
+    <div class="card rounded-xl bg-slate-900 p-4 ring-1 ring-slate-800"><div class="text-xs uppercase text-slate-400">Threat-intel hits</div><div id="stat-intel" class="text-3xl font-bold text-red-400">0</div></div>
+    <div class="card rounded-xl bg-slate-900 p-4 ring-1 ring-slate-800"><div class="text-xs uppercase text-slate-400">Actions run</div><div id="stat-actions" class="text-3xl font-bold text-white">0</div></div>
+    <div class="card rounded-xl bg-slate-900 p-4 ring-1 ring-slate-800"><div class="text-xs uppercase text-slate-400">Declined</div><div id="stat-declined" class="text-3xl font-bold text-white">0</div></div>
+    <div class="card rounded-xl bg-slate-900 p-4 ring-1 ring-slate-800"><div class="text-xs uppercase text-slate-400">Suppressed</div><div id="stat-suppressed" class="text-3xl font-bold text-white">0</div></div>
+    <div class="card rounded-xl bg-slate-900 p-4 ring-1 ring-slate-800"><div class="text-xs uppercase text-slate-400">Cooldowns</div><div id="stat-cooldowns" class="text-3xl font-bold text-white">0</div></div>
+  </section>
+
+  <section class="card rounded-xl bg-slate-900 ring-1 ring-slate-800">
+    <h2 class="border-b border-slate-800 px-4 py-3 text-sm font-semibold uppercase tracking-wider text-slate-300">Recent anomalies</h2>
+    <div class="overflow-x-auto">
+      <table class="min-w-full text-sm">
+        <thead class="text-xs uppercase text-slate-400">
+          <tr><th class="px-4 py-2">Time</th><th class="px-4 py-2">Phase</th><th class="px-4 py-2">Score</th><th class="px-4 py-2">ATT&amp;CK</th><th class="px-4 py-2">Explanation</th><th class="px-4 py-2">Recommended</th><th class="px-4 py-2">Operator</th><th class="px-4 py-2">Actions</th></tr>
+        </thead>
+        <tbody id="anomalies" class="divide-y divide-slate-800"></tbody>
+      </table>
+      <p id="no-anomalies" class="px-4 py-6 text-center text-slate-500">No anomalies recorded.</p>
+    </div>
+  </section>
+
+  <section class="card rounded-xl bg-slate-900 ring-1 ring-slate-800">
+    <h2 class="border-b border-slate-800 px-4 py-3 text-sm font-semibold uppercase tracking-wider text-slate-300">Event stream (last 50)</h2>
+    <ol id="events" class="max-h-80 overflow-y-auto divide-y divide-slate-800 text-sm mono"></ol>
+  </section>
+
+  <footer class="text-xs text-slate-500">Updated <span id="updated">never</span> · refresh every {{ refresh_ms // 1000 }} s · read-only view</footer>
+</main>
+
+<script nonce="{{ nonce }}">
+"use strict";
+// Audit data can contain attacker-controlled strings (process names, DNS names):
+// everything is inserted with textContent and never parsed as markup.
+const REFRESH_MS = {{ refresh_ms }};
+const $ = (id) => document.getElementById(id);
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (className) node.className = className;
+  return node;
+}
+
+function fmtTime(ts) {
+  return ts ? new Date(ts * 1000).toLocaleTimeString() : "";
+}
+
+function setChain(chain) {
+  const box = $("chain");
+  if (chain.ok === true) {
+    box.style.background = "#065f46"; box.className = "card rounded-xl p-6 text-center ring-2 ring-emerald-400";
+    $("chain-title").textContent = "✔ AUDIT CHAIN INTACT";
+  } else if (chain.ok === false) {
+    box.style.background = "#991b1b"; box.className = "card rounded-xl p-6 text-center ring-2 ring-red-400 animate-pulse";
+    $("chain-title").textContent = "✖ AUDIT CHAIN BROKEN — POSSIBLE TAMPERING";
+  } else {
+    box.style.background = "#334155"; box.className = "card rounded-xl p-6 text-center ring-2 ring-slate-500";
+    $("chain-title").textContent = "NO AUDIT DATA";
+  }
+  $("chain-detail").textContent = chain.message || "";
+}
+
+const TECHNIQUE_ID = /^T\d{4}(\.\d{3})?$/;
+
+function mitreCell(a) {
+  const td = el("td", null, "px-4 py-2 whitespace-nowrap");
+  if (!a.mitre_id || !TECHNIQUE_ID.test(a.mitre_id)) {
+    td.append(el("span", "—", "text-slate-500"));
+    return td;
+  }
+  // The link is built only from a validated technique ID: audit data never controls the URL.
+  const link = el("a", "[" + a.mitre_id + "]", "font-mono font-semibold text-fuchsia-300 hover:underline");
+  link.href = "https://attack.mitre.org/techniques/" + a.mitre_id.replace(".", "/") + "/";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.title = a.mitre_name || "";
+  td.append(link);
+  td.append(el("div", a.mitre_label || a.mitre_name || "", "text-xs text-slate-400"));
+  return td;
+}
+
+function setCooldown(cooldown) {
+  const box = $("cooldown");
+  box.hidden = !(cooldown && cooldown.active);
+  if (cooldown && cooldown.active) {
+    $("cooldown-detail").textContent =
+      `More than ${cooldown.anomalies - 1} anomalies in ${cooldown.window_seconds}s, since ` +
+      `${fmtTime(cooldown.since)}. ML detection paused for ${cooldown.duration_seconds}s; threat intel stays active.`;
+  }
+}
+
+function scoreClass(score) {
+  if (score >= 0.99) return "font-bold text-red-400";
+  if (score >= 0.65) return "font-bold text-orange-300";
+  return "font-semibold text-amber-200";
+}
+
+function renderAnomalies(rows) {
+  const body = $("anomalies");
+  body.replaceChildren();
+  $("no-anomalies").hidden = rows.length > 0;
+  for (const a of rows) {
+    const tr = el("tr", null, a.method === "threat_intel" ? "bg-red-950/40" : "");
+    tr.append(el("td", fmtTime(a.ts), "px-4 py-2 whitespace-nowrap text-slate-400"));
+    tr.append(el("td", a.phase, "px-4 py-2 uppercase"));
+    tr.append(el("td", a.score !== null ? Number(a.score).toFixed(2) : "", "px-4 py-2 " + scoreClass(a.score)));
+    tr.append(mitreCell(a));
+    const why = el("td", null, "px-4 py-2");
+    why.append(el("div", a.summary));
+    if (a.method === "threat_intel") why.append(el("div", "THREAT INTEL MATCH", "mt-1 text-xs font-bold text-red-400"));
+    tr.append(why);
+    tr.append(el("td", a.recommended_action, "px-4 py-2 font-semibold text-fuchsia-300 whitespace-nowrap"));
+    const op = a.operator || "autonomous";
+    tr.append(el("td", op, "px-4 py-2 " + (op === "authorized" ? "text-emerald-300" : op === "declined" ? "text-amber-300" : "text-slate-400")));
+    const acts = el("td", null, "px-4 py-2");
+    for (const x of a.actions || []) {
+      const tag = x.success ? (x.dry_run ? "dry-run" : "done") : "failed";
+      acts.append(el("div", `${x.action} (${tag})`, x.success ? "text-slate-300" : "text-red-400"));
+    }
+    tr.append(acts);
+    body.append(tr);
+  }
+}
+
+function renderEvents(events) {
+  const list = $("events");
+  list.replaceChildren();
+  for (const e of [...events].reverse()) {
+    const li = el("li", null, "flex gap-3 px-4 py-1.5");
+    li.append(el("span", "#" + e.seq, "w-14 shrink-0 text-slate-500"));
+    li.append(el("span", fmtTime(e.ts), "w-24 shrink-0 text-slate-500"));
+    li.append(el("span", e.event, "w-40 shrink-0 text-sky-300"));
+    const p = e.payload || {};
+    li.append(el("span", p.summary || p.detail || p.reason || (p.to ? `→ ${p.to}` : ""), "truncate text-slate-300"));
+    list.append(li);
+  }
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("api/logs", { cache: "no-store" });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const data = await response.json();
+    setChain(data.chain);
+    setCooldown(data.cooldown);
+    $("phase").textContent = data.phase || "unknown";
+    $("audit-path").textContent = data.audit_log;
+    const s = data.stats || {};
+    $("stat-anomalies").textContent = s.anomalies || 0;
+    $("stat-intel").textContent = s.intel_hits || 0;
+    $("stat-actions").textContent = s.actions || 0;
+    $("stat-declined").textContent = s.declined || 0;
+    $("stat-suppressed").textContent = s.suppressed || 0;
+    $("stat-cooldowns").textContent = s.cooldowns || 0;
+    renderAnomalies(data.anomalies || []);
+    renderEvents(data.events || []);
+    $("updated").textContent = new Date().toLocaleTimeString();
+  } catch (err) {
+    $("updated").textContent = "failed (" + err.message + ") at " + new Date().toLocaleTimeString();
+  }
+}
+
+refresh();
+setInterval(refresh, REFRESH_MS);
+</script>
+</body>
+</html>

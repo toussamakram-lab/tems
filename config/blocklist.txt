@@ -1,0 +1,13 @@
+# TEMS local threat-intel blocklist
+#
+# One IP address or CIDR network per line; text after "#" is a note shown to the
+# operator and written to the audit log. Connections to any of these bypass the
+# ML model: score 1.0, recommended action isolate_network.
+#
+# The entries below are EXAMPLES from the documentation ranges reserved by
+# RFC 5737 (IPv4) and RFC 3849 (IPv6). Replace them with your mission's indicators.
+
+198.51.100.42        # example: known C2 relay
+203.0.113.128/25     # example: adversary hosting range
+192.0.2.66           # example: exfiltration drop server
+2001:db8:bad::/48    # example: IPv6 C2 infrastructure

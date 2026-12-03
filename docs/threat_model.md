@@ -1,0 +1,160 @@
+# Threat model
+
+This document states what TEMS protects, against whom, how, and where its protection
+**ends**. Security is a property of a whole system: TEMS is one layer of defence in
+depth, not a guarantee that a device cannot be compromised.
+
+Every mitigation below is backed by code and, where it can be automated, by tests
+(`tests/test_hardening.py`, `tests/test_fuzz.py`). CI also runs `bandit`,
+`mypy --strict`, `pip-audit`, and a check that dependency lock files are current.
+
+## 1. System and scope
+
+TEMS runs on a tactical edge device (Linux or Windows), usually as a service with root or
+Administrator rights, so it can apply firewall rules and stop processes. It:
+
+- collects telemetry;
+- detects anomalies (ML and threat intel);
+- explains them and recommends a response;
+- optionally acts on the host;
+- records everything in an audit log that is forwarded to a C2 when a link exists.
+
+**In scope:** the TEMS agent, CLI, dashboard, sync, plugins and their data on the device.
+**Out of scope:** the C2 server, the operating system and hardware, the network, and
+physical security of the device. TEMS assumes these are protected by other means; see §7.
+
+## 2. Assets
+
+| # | Asset | Why it matters |
+|---|---|---|
+| A1 | **Audit log** (anomalies, decisions, actions) | Accountability and after-action review; must be complete and unforgeable |
+| A2 | **Forensic evidence** | Proof for investigations; must be authentic and confidential |
+| A3 | **Detection integrity** (models, policy, threat intel, TEMS code) | If corrupted, attacks go unseen |
+| A4 | **Host availability** | TEMS can cut the network or kill processes; misuse is self-inflicted denial of service |
+| A5 | **Keys and secrets** | Audit key, MAC state, Commander key (public only on device), plugin/installation keys, sync token, dashboard token |
+| A6 | **Operator trust** | Operators act on what TEMS displays; forged display means wrong decisions |
+
+## 3. Adversaries
+
+| ID | Adversary | Capabilities assumed |
+|---|---|---|
+| T1 | **Remote attacker** on the network | Sends traffic to/through the device; may run a C2; can host malicious websites the operator visits |
+| T2 | **Unprivileged local process** (malware without admin rights) | Runs code as a normal user; names its processes; writes to shared/temporary directories; floods local ports |
+| T3 | **Supply-chain attacker** | Tampers with a dependency, a plugin, or TEMS files in transit or at rest |
+| T4 | **Data-borne attacker** | Crafts the inputs TEMS parses: STIX bundles, blocklists, policies, PCAPs, process names |
+| T5 | **Privileged attacker** (root/Administrator on the device) | Full control of the OS: reads any file, kills any process, edits any code |
+| T6 | **Device capture** | Physical possession of a powered-off or seized device |
+
+## 4. Trust boundaries
+
+```text
+ Network (T1) ──┬── sync over TLS 1.2+ ──────────────▶  C2 (trusted, holds audit copy and K0)
+                └── dashboard (HTTP/TLS, token) ◀──── commander's browser (T1 websites run here)
+                         │
+   ┌────────────────────┼──────────────────── device ─────────────────────────────┐
+   │  untrusted input (T4): telemetry, process names, PCAP, STIX, blocklist, YAML  │
+   │        ▼                                                                      │
+   │  TEMS agent (root) ──▶ executor ──▶ iptables / netsh / tc / psutil            │
+   │        │   ▲ plugins (signed, T3)        ▲ watchdog (supervises agent)        │
+   │        ▼   │                                                                  │
+   │  audit log (encrypted, hash chain, forward-secure MAC)   evidence (RSA+AES)   │
+   │                                                                               │
+   │  other local users / malware (T2)   ·   root (T5) = trust boundary ends here  │
+   └───────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 5. Threats and mitigations (STRIDE)
+
+### Spoofing
+
+| Threat | Mitigation | Evidence |
+|---|---|---|
+| Fake C2 intercepts the sync (T1) | TLS 1.2+, certificate and host name always verified; private CA via `TEMS_SYNC_CA_FILE`; a rejected certificate is an error, never a silent retry | `test_tls_context_is_strict`, `test_bad_certificate_is_an_error_not_link_down` |
+| Website reads the localhost dashboard via DNS rebinding (T1) | Only `localhost` / bound-address `Host` headers; foreign `Origin` refused; no CORS headers | `test_dns_rebinding_host_is_rejected`, `test_cross_origin_requests_are_refused` |
+| Unauthorised dashboard user on the network (T1) | 256-bit token, constant-time comparison, `HttpOnly; SameSite=Strict` cookie; TLS option | `test_dashboard_requires_the_token`, `test_login_url_sets_a_strict_cookie` |
+| Malicious plugin impersonates an approved one (T3) | Ed25519 signatures over file name and content hash, with domain separation; entry-point plugins refused under enforcement | `test_bad_or_missing_signature_is_refused`, `test_entry_points_are_refused_under_enforcement` |
+
+### Tampering
+
+| Threat | Mitigation | Evidence |
+|---|---|---|
+| Audit entry edited (T2/T5) | SHA-256 hash chain over stored records | `test_tampering_detected` |
+| Whole audit chain rebuilt, or entries deleted (T5) | **Forward-secure HMAC**: key evolves one-way per entry, K0 held only by the auditor; entries before a compromise cannot be forged or removed | `test_rebuilt_chain_is_caught_by_the_mac`, `test_deleted_entry_is_caught_even_after_rechaining`, `test_compromised_current_key_cannot_forge_the_past` |
+| Already-synced history rewritten or truncated (T5) | Sync compares the local log with the hash the C2 acknowledged | `test_sync_detects_history_rewritten_after_upload`, `…_truncation_after_upload` |
+| Plugin swapped between verification and loading (T3) | Bytes are read once, verified, and executed from memory | `test_verified_bytes_are_the_bytes_that_run` |
+| TEMS code or bytecode modified (T3, partial T5) | Signed manifest of every file, `.pyc` included; extra files rejected; enforced at start-up with `TEMS_INTEGRITY_PUBKEY` | `test_tampered_installation_is_detected` |
+| Dependency replaced (T3) | Universal lock files with SHA-256 of every file, installed with `--require-hashes`; CI checks locks are current; `pip-audit` | lock install and tamper test |
+| Model file replaced (pickle runs code, T2) | POSIX: refused if writable by others or owned by another user | `test_writable_model_directory_is_refused` |
+| Symlink planted to redirect a root write (T2) | Outputs refuse symlinks; exclusive `O_EXCL`/`O_NOFOLLOW` creation; atomic writes | `test_outputs_refuse_symlinks` |
+| Encrypted evidence modified (T5/T6) | AES-256-GCM authentication; decryption releases nothing if the tag fails | `test_tampering_is_detected_and_nothing_is_released` |
+| Watchdog restarts the agent with weaker options (T5) | Options rebuilt from parsed parameters and verified by test; child isolated (`python -I`) | `test_cli_watchdog_replays_every_option` |
+
+### Repudiation
+
+| Threat | Mitigation |
+|---|---|
+| Operator denies a decision | Every authorise/decline/whitelist answer is in the chained, MAC'd audit log |
+| An action is denied | Every execution (with commands, artifact and SHA-256) is logged; evidence hashes tie bundles to incidents |
+
+### Information disclosure
+
+| Threat | Mitigation | Evidence |
+|---|---|---|
+| Captured device reveals the log (T6) | Fernet encryption at rest; fail-closed if the key is missing; ciphertext on the sync link | `test_nothing_sensitive_is_stored_in_clear`, `test_encrypted_log_refuses_plaintext_appends` |
+| Captured device reveals evidence (T6) | Hybrid RSA-4096-OAEP + AES-256-GCM to the Commander key; no plaintext ever written | `test_forensics_writes_only_ciphertext`, `test_failed_encryption_leaves_nothing_behind` |
+| Local users read sensitive files (T2) | `0600` files in `0700` directories (POSIX); Windows installer restricts ACLs | `test_audit_log_and_evidence_are_private` |
+| Secrets leak through output (T1/T2) | No tracebacks; keys not printed on a terminal; tokens never logged; redirects refused (token reuse) | `test_unexpected_errors_are_one_clean_line`, `test_redirects_are_refused` |
+
+### Denial of service
+
+| Threat | Mitigation | Evidence |
+|---|---|---|
+| Huge or deeply nested input exhausts memory or CPU (T4) | Size caps, depth limits, regular-file-only reads, no YAML aliases; indexed blocklist lookups | `test_yaml_billion_laughs_is_rejected`, `test_deeply_nested_json_is_rejected`, fuzz suite |
+| Malformed PCAP crashes the agent (T4) | Header checks; corrupted records end the replay; bad packets skipped | `test_corrupted_pcap_body_ends_cleanly`, `test_pcap_reader_never_crashes` |
+| Anomaly flood exhausts CPU or the log (T1/T2) | Cooldown circuit breaker; ML paused, threat intel stays on | `tests/test_cooldown.py` |
+| Agent killed (T2 with rights, T5) | Watchdog restarts it; crash-loop limit | `test_watchdog_restarts_a_killed_agent` |
+| Dashboard flooded (T2) | Token-bucket rate limit, bounded concurrency | `test_api_is_rate_limited` |
+| Evidence fills the disk (T1) | One forensic capture per 60 s | `test_cooldown_prevents_disk_filling` |
+
+### Elevation of privilege
+
+| Threat | Mitigation | Evidence |
+|---|---|---|
+| Command injection into `iptables`/`netsh`/`tc` (T1/T4) | Argument lists, never a shell; validated IPs, interfaces, integers | `test_invalid_settings_rejected`, `test_detected_interface_name_is_validated` |
+| `PATH`/`PYTHONPATH` hijack of a root process (T2) | Tools resolved from trusted system paths with a scrubbed environment; watchdog child uses `sys.executable -I` | `test_tools_resolve_only_from_trusted_locations`, `test_watchdog_child_is_isolated_and_marked` |
+| Terminal or log injection misleads the operator (T2/T4) | All external strings neutralised (control, ANSI, newline, bidi characters) | `test_console_cannot_be_injected_by_a_process_name` |
+| Unsigned code runs as root (T3) | Plugin signing; installation integrity | see Tampering |
+
+## 6. Residual risks (accepted, with rationale)
+
+| Risk | Why it remains | Recommended compensating control |
+|---|---|---|
+| **A root/Administrator attacker (T5) can disable or subvert TEMS** | No user-space program can protect itself from the OS it runs on: root can stop the watchdog, patch the integrity checker, or replace Python | Secure boot, read-only system partition, AppLocker/WDAC or SELinux, EDR at OS level |
+| Entries written **after** a root compromise can be forged; the newest entries can be truncated before sync | The device holds the current MAC key; forward security protects only the past | Sync often; the C2 copy is authoritative |
+| ML evasion: low-and-slow attacks under the thresholds, gradual baseline drift | Anomaly detection is statistical | Threat intel, per-phase thresholds, periodic retraining on vetted data |
+| Unsetting `TEMS_PLUGIN_PUBKEY` / `TEMS_INTEGRITY_PUBKEY` disables enforcement (with a warning) | Required for development; whoever controls the agent's environment controls the agent | Set them in the root-owned service configuration |
+| Overwritten keys may persist physically on flash storage | File systems and SSDs do not guarantee in-place erasure | Full-disk encryption |
+| Plugin and installation signing keys are stored unencrypted | Kept simple for offline signing machines | Keep them offline (air-gapped signer) |
+| Windows file-permission checks rely on ACLs, not POSIX modes | Different OS model | Use the installer's restricted `ProgramData` directory |
+| Never independently penetration-tested | Project scope | External assessment before operational use |
+
+## 7. Assumptions
+
+- The OS kernel, the Python interpreter and the hardware are not compromised at installation time.
+- K0 (MAC), the Commander private key, and the plugin/installation signing keys are kept
+  **off** the device.
+- The C2 is trusted and authenticated by its TLS certificate.
+- Operators are trained; TEMS supports their decisions, and it does not replace them.
+
+## 8. Verification
+
+| Check | Where |
+|---|---|
+| Unit, integration and attack tests | `pytest` (CI on Linux and Windows, Python 3.10–3.12) |
+| Property-based fuzzing of every parser | `tests/test_fuzz.py` (`HYPOTHESIS_PROFILE=deep` for long runs) |
+| Static security analysis | `bandit -c pyproject.toml -r src/tems` (all severities) |
+| Type safety | `mypy --strict` |
+| Known-vulnerable dependencies | `pip-audit -r requirements-dev.lock` |
+| Dependency integrity | `pip install --require-hashes -r requirements*.lock`; CI checks the locks are current |
+| Installation integrity | `tems verify-installation` |
+| Audit-log authenticity | `tems verify-log --mac-key K0` |

@@ -1,0 +1,118 @@
+"""Telemetry samples and the collector plugin interface.
+
+A collector turns some source of host activity (OS counters, sensors, logs,
+a replay file) into :class:`Sample` objects. Concrete collectors live in
+:mod:`tems.plugins.builtin` or in user plugins; this module only defines the
+contract they share.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import ClassVar
+
+import numpy as np
+
+#: Default feature set produced by the built-in collectors.
+FEATURES: tuple[str, ...] = (
+    "cpu_percent",
+    "mem_percent",
+    "net_bytes_sent",
+    "net_bytes_recv",
+    "net_connections",
+    "process_count",
+    "disk_write_bytes",
+)
+
+
+class CollectorExhausted(Exception):
+    """A finite source (e.g. a PCAP replay) has no more samples."""
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """A remote network endpoint seen in a sample, with the local process using it."""
+
+    ip: str
+    port: int | None = None
+    pid: int | None = None
+    process: str | None = None
+
+
+@dataclass(frozen=True)
+class Sample:
+    """One observation of the host.
+
+    Attributes:
+        timestamp: When the sample was taken.
+        features: Named numeric features, the detector's input.
+        endpoints: Remote endpoints of active connections, used for threat-intel
+            matching and operator whitelisting. Not seen by the detector.
+        top_process: Name of the busiest process, if the collector tracks it.
+    """
+
+    timestamp: float
+    features: dict[str, float] = field(default_factory=dict)
+    endpoints: tuple[Endpoint, ...] = ()
+    top_process: str | None = None
+
+    @property
+    def remote_ips(self) -> list[str]:
+        """Distinct remote IPs, in first-seen order."""
+        return list(dict.fromkeys(e.ip for e in self.endpoints))
+
+    def vector(self, feature_names: tuple[str, ...] = FEATURES) -> np.ndarray:
+        """Return the features as a vector ordered by ``feature_names``.
+
+        Raises:
+            ValueError: if a requested feature is missing from the sample.
+        """
+        missing = [name for name in feature_names if name not in self.features]
+        if missing:
+            raise ValueError(f"sample is missing features: {missing}")
+        return np.array([self.features[name] for name in feature_names], dtype=float)
+
+
+class BaseCollector(ABC):
+    """Base class for telemetry collectors.
+
+    Subclasses must implement :meth:`collect`. Register a subclass with
+    :func:`tems.plugins.register_collector` to make it selectable from the CLI.
+
+    Attributes:
+        name: Registry name, set by the ``register_collector`` decorator.
+        feature_names: Names of the features every sample contains.
+        realtime: ``True`` if samples reflect wall-clock activity, so the agent
+            should wait between samples. Replay and synthetic sources set ``False``.
+    """
+
+    name: ClassVar[str] = "base"
+    feature_names: tuple[str, ...] = FEATURES
+    realtime: ClassVar[bool] = True
+
+    @abstractmethod
+    def collect(self) -> Sample:
+        """Return one telemetry sample.
+
+        Raises:
+            CollectorExhausted: if the source is finite and has no more samples.
+        """
+
+    def collect_many(self, n: int) -> list[Sample]:
+        """Return ``n`` consecutive samples."""
+        return [self.collect() for _ in range(n)]
+
+    def on_phase_change(self, phase: str) -> None:  # noqa: B027  (optional hook)
+        """Called when the mission phase changes. The default does nothing."""
+
+    def close(self) -> None:  # noqa: B027  (optional hook, intentionally not abstract)
+        """Release resources held by the collector. The default does nothing."""
+
+    def __enter__(self) -> BaseCollector:
+        """Use the collector as a context manager; :meth:`close` runs on exit."""
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        """Close the collector."""
+        self.close()

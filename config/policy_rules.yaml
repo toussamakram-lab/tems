@@ -1,0 +1,150 @@
+# TEMS mission-phase policy
+#
+# Each phase sets two thresholds on the anomaly score (in (0, 1]; Isolation
+# Forest treats > 0.5 as suspicious and rarely goes above ~0.75):
+#
+#   anomaly_threshold     at or above: the sample is an anomaly and rules are checked
+#   high_score_threshold  at or above: "very high". The recommended action favours
+#                         containment (isolate_network first) instead of alerting
+#                         (alert_operator first). Must be >= anomaly_threshold.
+#
+# Every rule whose conditions match fires:
+#
+#   min_score             rule fires only at or above this score
+#   features              rule fires only if one of these is among the top
+#                         explained features (omit = any feature)
+#   action                log | alert_operator | throttle_network |
+#                         isolate_network | kill_process | snapshot_evidence |
+#                         capture_forensics
+#   require_confirmation  autonomous mode skips the action; interactive mode
+#                         always asks the operator anyway
+#
+# Evidence actions (snapshot_evidence, capture_forensics) only write files under
+# --evidence-dir. The agent runs every triggered evidence action alongside the
+# recommended action (unless its rule requires confirmation and the operator
+# did not authorize). So evidence is preserved even when containment is declined.
+#
+# The same anomaly is handled differently per phase: outbound traffic is routine
+# in garrison but can reveal the unit's position under EMCON, so EMCON escalates
+# to containment at a much lower score.
+
+version: 1
+default_phase: garrison
+
+# Connections to an indicator in the blocklist (config/blocklist.txt) bypass the
+# ML model: score 1.0, recommended action isolate_network, in every phase.
+threat_intel:
+  require_confirmation: false   # true: autonomous mode won't isolate without an operator
+
+# Circuit breaker against anomaly floods (e.g. a DoS meant to exhaust CPU or flood
+# the audit log). If more than max_anomalies anomalies occur within window_seconds,
+# ML detection pauses for duration_seconds and a single COOLDOWN TRIGGERED event is
+# logged. Times are in sample time. Threat-intel matching stays on during cooldown:
+# the first match is handled in full, later ones are counted, so a flood cannot
+# be used to blind the sensor to a known C2.
+cooldown:
+  enabled: true
+  max_anomalies: 30
+  window_seconds: 60
+  duration_seconds: 120
+
+phases:
+  garrison:
+    description: >
+      Pre-deployment at base. Connectivity available, updates and syncs are normal.
+      Favour logging and analyst review over automatic action.
+    anomaly_threshold: 0.65
+    high_score_threshold: 0.85
+    rules:
+      - id: garrison-log-all
+        description: Record every anomaly for later analysis.
+        action: log
+      - id: garrison-alert-high
+        description: Tell the operator about strong anomalies.
+        min_score: 0.75
+        action: alert_operator
+
+  transit:
+    description: >
+      Movement to the area of operations. Intermittent links; device may be
+      exposed to untrusted networks at waypoints.
+    anomaly_threshold: 0.60
+    high_score_threshold: 0.70
+    rules:
+      - id: transit-log-all
+        action: log
+      - id: transit-alert
+        description: Alert on any anomaly.
+        action: alert_operator
+      - id: transit-throttle-egress
+        description: Rate-limit unexpected outbound traffic.
+        min_score: 0.70
+        features: [net_bytes_sent, net_connections]
+        action: throttle_network
+
+  on_objective:
+    description: >
+      Mission execution. Device availability is critical; avoid disrupting
+      operators, but preserve evidence and contain clear compromises.
+    anomaly_threshold: 0.60
+    high_score_threshold: 0.72
+    rules:
+      - id: objective-log-all
+        action: log
+      - id: objective-alert
+        action: alert_operator
+      - id: objective-evidence
+        description: Capture state for post-mission forensics.
+        min_score: 0.65
+        action: snapshot_evidence
+      - id: objective-kill-runaway
+        description: Stop a process exhausting CPU or spawning children.
+        min_score: 0.75
+        features: [cpu_percent, process_count]
+        action: kill_process
+        require_confirmation: true
+
+  emcon:
+    description: >
+      Emission control: radio silence. Any unexpected transmission can reveal
+      position, so network anomalies are treated as critical.
+    anomaly_threshold: 0.55
+    high_score_threshold: 0.65
+    rules:
+      - id: emcon-log-all
+        action: log
+      - id: emcon-alert
+        action: alert_operator
+      - id: emcon-forensics
+        description: Preserve a full incident bundle for any EMCON anomaly.
+        action: capture_forensics
+      - id: emcon-isolate-on-egress
+        description: Cut the network interface on any outbound anomaly.
+        features: [net_bytes_sent, net_connections]
+        action: isolate_network
+        require_confirmation: false
+
+  exfiltration:
+    description: >
+      Return from the area of operations. Protect mission data; data leaving
+      the device is the main concern.
+    anomaly_threshold: 0.58
+    high_score_threshold: 0.66
+    rules:
+      - id: exfil-log-all
+        action: log
+      - id: exfil-alert
+        action: alert_operator
+      - id: exfil-evidence
+        action: snapshot_evidence
+        features: [net_bytes_sent, disk_write_bytes]
+      - id: exfil-forensics
+        description: Bundle processes, connections and context for data-loss investigation.
+        min_score: 0.62
+        action: capture_forensics
+      - id: exfil-isolate
+        description: Isolate on strong outbound anomalies, after operator approval.
+        min_score: 0.68
+        features: [net_bytes_sent, net_connections]
+        action: isolate_network
+        require_confirmation: true

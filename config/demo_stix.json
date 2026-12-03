@@ -1,0 +1,76 @@
+{
+  "type": "bundle",
+  "id": "bundle--6f0a5f0e-2f43-4b1d-9a3e-8a1c2a4d7b10",
+  "objects": [
+    {
+      "type": "identity",
+      "spec_version": "2.1",
+      "id": "identity--0b5f8a7e-3d2c-4e1f-9a8b-7c6d5e4f3a21",
+      "created": "2026-01-15T08:00:00.000Z",
+      "modified": "2026-01-15T08:00:00.000Z",
+      "name": "TEMS Demo Threat Cell",
+      "identity_class": "organization",
+      "description": "EXAMPLE producer for the TEMS demo bundle. Replace with your intel source."
+    },
+    {
+      "type": "attack-pattern",
+      "spec_version": "2.1",
+      "id": "attack-pattern--9e2c6b1a-4f3d-4a8e-b7c5-1d2e3f4a5b6c",
+      "created": "2026-01-15T08:00:00.000Z",
+      "modified": "2026-01-15T08:00:00.000Z",
+      "created_by_ref": "identity--0b5f8a7e-3d2c-4e1f-9a8b-7c6d5e4f3a21",
+      "name": "Application Layer Protocol: Web Protocols",
+      "description": "Adversaries communicate over web protocols (HTTP/S) to blend C2 traffic with normal traffic.",
+      "external_references": [
+        {
+          "source_name": "mitre-attack",
+          "external_id": "T1071.001",
+          "url": "https://attack.mitre.org/techniques/T1071/001/"
+        }
+      ]
+    },
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "id": "indicator--4c3b2a19-8e7d-4f6a-9b5c-0d1e2f3a4b5c",
+      "created": "2026-01-15T08:00:00.000Z",
+      "modified": "2026-01-15T08:00:00.000Z",
+      "created_by_ref": "identity--0b5f8a7e-3d2c-4e1f-9a8b-7c6d5e4f3a21",
+      "name": "Adversary C2 relay (HTTPS beaconing)",
+      "description": "EXAMPLE indicator: C2 relay observed receiving HTTPS beacons. Address is from the RFC 5737 documentation range.",
+      "indicator_types": ["malicious-activity", "attribution"],
+      "pattern": "[ipv4-addr:value = '198.51.100.42'] OR [network-traffic:dst_ref.value = '198.51.100.42']",
+      "pattern_type": "stix",
+      "pattern_version": "2.1",
+      "valid_from": "2026-01-15T08:00:00.000Z",
+      "confidence": 85,
+      "labels": ["c2", "demo"]
+    },
+    {
+      "type": "relationship",
+      "spec_version": "2.1",
+      "id": "relationship--7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d",
+      "created": "2026-01-15T08:00:00.000Z",
+      "modified": "2026-01-15T08:00:00.000Z",
+      "created_by_ref": "identity--0b5f8a7e-3d2c-4e1f-9a8b-7c6d5e4f3a21",
+      "relationship_type": "indicates",
+      "source_ref": "indicator--4c3b2a19-8e7d-4f6a-9b5c-0d1e2f3a4b5c",
+      "target_ref": "attack-pattern--9e2c6b1a-4f3d-4a8e-b7c5-1d2e3f4a5b6c"
+    },
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "id": "indicator--1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b",
+      "created": "2026-01-15T08:00:00.000Z",
+      "modified": "2026-01-15T08:00:00.000Z",
+      "created_by_ref": "identity--0b5f8a7e-3d2c-4e1f-9a8b-7c6d5e4f3a21",
+      "name": "Adversary C2 domain",
+      "description": "EXAMPLE domain indicator. TEMS matches IP addresses only, so it is reported as skipped.",
+      "indicator_types": ["malicious-activity"],
+      "pattern": "[domain-name:value = 'c2.adversary.example']",
+      "pattern_type": "stix",
+      "pattern_version": "2.1",
+      "valid_from": "2026-01-15T08:00:00.000Z"
+    }
+  ]
+}

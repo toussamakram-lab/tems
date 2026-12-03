@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="TEMS {{ version }}">
+<title>{{ r.title }}</title>
+<style>
+  /* Self-contained: no scripts, no external resources (opens offline, prints cleanly). */
+  :root {
+    --surface: #ffffff; --panel: #f6f7f9; --line: #e3e6ea;
+    --ink: #14181f; --ink-2: #4a5361; --ink-3: #6b7482;
+    --good: #0f7b45; --good-bg: #e6f4ec; --critical: #b3261e; --critical-bg: #fbe9e7;
+    --warn: #8a5a00; --warn-bg: #fdf3dc; --accent: #2f4fa8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #11151b; --panel: #181d25; --line: #2a313c;
+      --ink: #eef1f5; --ink-2: #b4bcc8; --ink-3: #8a94a3;
+      --good: #4cc38a; --good-bg: #12301f; --critical: #ff8a80; --critical-bg: #3a1714;
+      --warn: #f0c060; --warn-bg: #352a10; --accent: #8fa8ff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--ink);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 32px 64px; }
+  header { border-bottom: 2px solid var(--ink); padding-bottom: 16px; margin-bottom: 24px; }
+  .eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: 12px; color: var(--ink-3); font-weight: 600; }
+  h1 { font-size: 28px; margin: 4px 0 8px; letter-spacing: -.01em; }
+  h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-2);
+       margin: 36px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  .meta { color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 4px 24px; }
+  .meta b { color: var(--ink); font-weight: 600; }
+  .status { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-radius: 10px;
+            margin: 20px 0 8px; font-weight: 600; }
+  .status .icon { font-size: 20px; line-height: 1; }
+  .status small { display: block; font-weight: 400; color: var(--ink-2); }
+  .status.good { background: var(--good-bg); color: var(--good); }
+  .status.critical { background: var(--critical-bg); color: var(--critical); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .tile .label { font-size: 12px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .06em; }
+  .tile .value { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .note { font-size: 12px; color: var(--ink-3); }
+  .flag { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600;
+          padding: 1px 8px; border-radius: 999px; }
+  .flag.critical { background: var(--critical-bg); color: var(--critical); }
+  .flag.warn { background: var(--warn-bg); color: var(--warn); }
+  .flag.good { background: var(--good-bg); color: var(--good); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .05em;
+       color: var(--ink-3); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.num, th.num { text-align: right; }
+  .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+  .hash { word-break: break-all; }
+  .muted { color: var(--ink-3); }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  footer { margin-top: 48px; color: var(--ink-3); font-size: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+  @media (max-width: 720px) { .two-col { grid-template-columns: 1fr; } main { padding: 24px 16px; } }
+  @media print {
+    body { font-size: 11px; } main { padding: 0; max-width: none; }
+    .tile, .status { break-inside: avoid; } table { break-inside: auto; } tr { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <div class="eyebrow">Tactical Edge Mission-Aware Sentinel · After-Action Report</div>
+  <h1>{{ r.title }}</h1>
+  <div class="meta">
+    <span>Mission window <b>{{ r.first_ts | time }}</b> → <b>{{ r.last_ts | time }}</b></span>
+    <span>Duration <b>{{ r.duration_seconds | duration }}</b></span>
+    <span>Phases <b>{{ r.phases | join(", ") if r.phases else "—" }}</b></span>
+    <span>Runs <b>{{ r.runs | length }}</b></span>
+  </div>
+
+  {% if r.chain_ok %}
+  <div class="status good" role="status"><span class="icon" aria-hidden="true">✔</span>
+    <div>Audit chain intact — this report reflects an untampered log.<small>{{ r.chain_message }}{% if r.encrypted %} · encrypted at rest{% endif %}</small></div></div>
+  {% else %}
+  <div class="status critical" role="alert"><span class="icon" aria-hidden="true">✖</span>
+    <div>Audit chain BROKEN — the log was modified, truncated or corrupted. Treat this report as unreliable.<small>{{ r.chain_message }}</small></div></div>
+  {% endif %}
+</header>
+
+<section aria-label="Key figures">
+  <div class="tiles">
+    <div class="tile"><div class="label">Mission duration</div><div class="value">{{ r.duration_seconds | duration }}</div></div>
+    <div class="tile"><div class="label">Samples processed</div><div class="value">{{ "{:,}".format(r.samples) }}</div>
+      {% if not r.samples_exact %}<div class="note">at least; a run ended without a summary</div>{% endif %}</div>
+    <div class="tile"><div class="label">Anomalies</div><div class="value">{{ r.anomalies }}</div>
+      {% if r.suppressed %}<div class="note">+{{ r.suppressed }} suppressed by whitelist</div>{% endif %}</div>
+    <div class="tile"><div class="label">Threat-intel hits</div><div class="value">{{ r.intel_hits }}</div>
+      <div class="note">blocklist matches</div></div>
+    <div class="tile"><div class="label">Authorized</div><div class="value">{{ r.authorized }}</div><div class="note">operator decisions</div></div>
+    <div class="tile"><div class="label">Declined</div><div class="value">{{ r.declined }}</div><div class="note">operator decisions</div></div>
+    <div class="tile"><div class="label">Evidence items</div><div class="value">{{ r.evidence | length }}</div></div>
+    <div class="tile"><div class="label">ATT&amp;CK techniques</div><div class="value">{{ r.techniques | length }}</div><div class="note">distinct, possible</div></div>
+    <div class="tile"><div class="label">Cooldowns</div><div class="value">{{ r.cooldowns }}</div><div class="note">anomaly floods</div></div>
+  </div>
+</section>
+
+<div class="two-col">
+<section>
+  <h2>Operator decisions</h2>
+  <table>
+    <tr><th>Decision</th><th class="num">Count</th></tr>
+    <tr><td>Authorized</td><td class="num">{{ r.authorized }}</td></tr>
+    <tr><td>Declined</td><td class="num">{{ r.declined }}</td></tr>
+    <tr><td>Items whitelisted for a session</td><td class="num">{{ r.whitelist_added }}</td></tr>
+    <tr><td>Anomalies suppressed by whitelist</td><td class="num">{{ r.suppressed }}</td></tr>
+  </table>
+</section>
+<section>
+  <h2>Actions</h2>
+  <table>
+    <tr><th>Action</th><th class="num">Count</th></tr>
+    {% for action, count in r.actions.most_common() %}
+    <tr><td class="mono">{{ action }}</td><td class="num">{{ count }}</td></tr>
+    {% else %}
+    <tr><td colspan="2" class="muted">No actions recorded.</td></tr>
+    {% endfor %}
+    <tr><td class="muted">executed / dry-run / failed</td><td class="num muted">{{ r.executed }} / {{ r.dry_run_actions }} / {{ r.failed }}</td></tr>
+  </table>
+</section>
+</div>
+
+<section>
+  <h2>MITRE ATT&amp;CK techniques observed</h2>
+  {% if r.techniques %}
+  <table>
+    <tr><th>Technique</th><th>Description</th><th class="num">Anomalies</th></tr>
+    {% for (tid, label), count in r.techniques.most_common() %}
+    <tr><td class="mono"><b>{{ tid }}</b></td><td>{{ label }}</td><td class="num">{{ count }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="muted">Techniques for ML anomalies are inferred from the most influential feature
+    (possible, not confirmed); threat-intel matches use the indicator's own technique.</p>
+  {% else %}
+  <p class="muted">No techniques were attributed.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Forensic evidence</h2>
+  {% if r.evidence %}
+  <table>
+    <tr><th>Captured</th><th>Anomaly</th><th>Type</th><th>Artifact</th><th>SHA-256</th></tr>
+    {% for e in r.evidence %}
+    <tr>
+      <td class="mono">{{ e.ts | time }}</td>
+      <td class="num">#{{ e.anomaly_seq }}</td>
+      <td class="mono">{{ e.action }}</td>
+      <td class="mono hash">{{ e.artifact or "—" }}
+        {% if not e.success %}<span class="flag critical">✖ failed</span>
+        {% elif e.dry_run %}<span class="flag warn">◌ dry run, not written</span>{% endif %}
+        {% if e.encrypted_for %}<br><span class="flag good">🔒 Commander's eyes only</span>
+          <span class="muted">{{ e.encrypted_for }}</span>
+          {% if e.plaintext_sha256 %}<br><span class="muted">plaintext sha256 {{ e.plaintext_sha256 }}</span>{% endif %}{% endif %}</td>
+      <td class="mono hash">{{ e.sha256 or "—" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted">Verify a bundle with <span class="mono">sha256sum &lt;file&gt;</span> (Linux) or
+    <span class="mono">Get-FileHash &lt;file&gt;</span> (Windows); the expected hashes are also recorded in the hash-chained audit log.</p>
+  {% else %}
+  <p class="muted">No evidence was captured.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Anomalies{% if r.top_anomalies | length < r.anomalies %} (top {{ r.top_anomalies | length }} by score){% endif %}</h2>
+  {% if r.top_anomalies %}
+  <table>
+    <tr><th>Time</th><th>Phase</th><th class="num">Score</th><th>ATT&amp;CK</th><th>Explanation</th><th>Recommended</th><th>Operator</th></tr>
+    {% for a in r.top_anomalies %}
+    <tr>
+      <td class="mono">{{ a.ts | time }}</td>
+      <td>{{ a.phase }}</td>
+      <td class="num"><b>{{ "%.2f" | format(a.score or 0) }}</b></td>
+      <td class="mono">{% if a.mitre_id %}<b>{{ a.mitre_id }}</b><br><span class="muted">{{ a.mitre_label }}</span>{% else %}—{% endif %}</td>
+      <td>{{ a.summary }}{% if a.method == "threat_intel" %} <span class="flag critical">⚑ threat intel</span>{% endif %}</td>
+      <td class="mono">{{ a.recommended_action }}</td>
+      <td>{{ a.operator or "autonomous" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">No anomalies were recorded.</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Runs</h2>
+  {% if r.runs %}
+  <table>
+    <tr><th>Started</th><th>Ended</th><th>Phase</th><th>Collector</th><th>Mode</th><th class="num">Samples</th><th>End</th></tr>
+    {% for run in r.runs %}
+    <tr>
+      <td class="mono">{{ run.started | time }}</td><td class="mono">{{ run.ended | time }}</td>
+      <td>{{ run.phase or "—" }}</td><td>{{ run.collector or "—" }}</td>
+      <td>{% if run.dry_run %}dry run{% elif run.dry_run is sameas false %}<b>execute</b>{% else %}—{% endif %}</td>
+      <td class="num">{{ "{:,}".format(run.samples) }}{% if not run.samples_exact %} <span class="muted">(≥)</span>{% endif %}</td>
+      <td>{{ run.end_reason }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">No run boundaries recorded (log written by an older TEMS or another tool); sample counts are unavailable.</p>
+  {% endif %}
+</section>
+
+<footer>
+  Generated {{ r.generated_at | time }} on {{ r.generated_on }} by TEMS {{ version }} from <span class="mono">{{ r.audit_log }}</span>.
+</footer>
+</main>
+</body>
+</html>
