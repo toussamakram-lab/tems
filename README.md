@@ -217,6 +217,7 @@ tactical edge none of that holds.
 | One baseline for all situations | **Per-phase baselines**: each mission phase has its own model of "normal" |
 | Static, context-free policies | **Mission-phase-aware policies** and per-phase escalation thresholds |
 | Threat intel needs a cloud lookup | **Local IOC blocklist**, matched on-device before the model |
+| Anomaly models miss quiet, targeted attacks | **Behavior rules** on process launches, **new listening ports** and **beaconing** detection |
 | Byte counters miss stealthy exfiltration | **Packet-level DPI features** (DNS query length, SYNs, fan-out) from captures |
 | Evidence is gathered by hand, later | **Automated forensic bundles**, hashed into the audit chain |
 | Automated response with no human check | **Human-in-the-loop** authorization, per rule or for every action, plus a session whitelist |
@@ -253,6 +254,7 @@ tactical edge none of that holds.
 | Collectors | `tems.collector`, `tems.plugins` | `BaseCollector`; built-in `system` (psutil) and `synthetic` |
 | Detectors | `tems.detector`, `tems.plugins` | `BaseDetector`; built-in `isolation_forest`; one fitted model per phase |
 | Threat intel | `tems.intel` | Blocklist matching, anomaly subjects, session whitelist |
+| Behavior | `tems.behavior` | Process-launch rules, new listeners, beaconing (`config/behavior_rules.yaml`) |
 | Explainer | `tems.explainer` | Top factors + one-line summary for the operator |
 | Policy | `tems.policy_enforcer` | Phases, thresholds, rules, recommended best action |
 | Agent | `tems.agent` | Pipeline, per-phase baselines, authorization, whitelisting |
@@ -371,7 +373,8 @@ docs and builds the Docker image. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [ ] Signed mission-phase change messages from C2
 - [ ] Automatic background sync during `tems run`; mutual-TLS C2 transport
 - [ ] Threshold calibration from baseline score distributions
-- [ ] More collectors: process tree, open ports, USB events, RF emission counters
+- [x] Process-launch telemetry, behavior rules, new-listener and beaconing detection
+- [ ] More collectors: USB events, RF emission counters
 - [ ] Response timeouts for unattended interactive mode
 - [ ] Footprint benchmarks on ARM single-board computers
 - [ ] Evaluation on public host-intrusion datasets

@@ -7,6 +7,30 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Behavior detection** (`tems.behavior`), run on every sample before the ML model:
+  - 19 default process-launch rules in `config/behavior_rules.yaml`, each with a severity
+    and an ATT&CK technique: shells started by servers, script hosts started by Office,
+    encoded PowerShell, download cradles, credential dumping, shadow-copy deletion,
+    disabled defenses, cleared logs, persistence, reverse shells, scanners;
+  - new listening ports (reported once, after start-up and training);
+  - beaconing: regular call-home connections per process and IP, however small.
+- **Process telemetry**: the `system` collector reports processes started since the last
+  sample (name, parent, path, command line, user; sanitised and capped) and listening
+  ports.
+- Policy section `behavior`: severity -> action, operator confirmation for containment,
+  forensics from a chosen severity.
+- `kill_process` targets the detected process and refuses a PID that was reused.
+- `tems check-behavior-rules`; `tems run --behavior-rules FILE` / `--no-behavior` /
+  `--behavior-rate` (synthetic demo); behavior counts in the console, dashboard and
+  After-Action Report.
+
+### Changed
+
+- High and critical behavior findings are handled during cooldown; any finding during
+  training keeps the sample out of the baseline.
+
 ## [1.3.0] - 2026-12-03
 
 TEMS now works fully offline, contains threats on macOS too, and protects its signing

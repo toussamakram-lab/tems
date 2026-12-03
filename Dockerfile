@@ -13,7 +13,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     TEMS_CONFIG=/app/config/policy_rules.yaml \
     TEMS_AUDIT_LOG=/data/tems_audit.jsonl \
-    TEMS_BLOCKLIST=/app/config/blocklist.txt \
+    TEMS_BLOCKLIST=/app/config/blocklist.txt     TEMS_BEHAVIOR_RULES=/app/config/behavior_rules.yaml \
     TEMS_MODEL_DIR=/data/models
 
 # iptables and iproute2 (tc) back the isolate_network and throttle_network executors.

@@ -171,6 +171,9 @@ class AuditView:
             for e in entries
             if e.get("event") == "anomaly" and e.get("payload", {}).get("method") == "threat_intel"
         )
+        behavior_hits = sum(
+            1 for e in entries if e.get("event") == "anomaly" and _is_behavior(e.get("payload", {}))
+        )
         return {
             "version": __version__,
             "audit_log": str(self.path),
@@ -182,6 +185,7 @@ class AuditView:
                 "events": len(entries),
                 "anomalies": counts["anomaly"],
                 "intel_hits": intel_hits,
+                "behavior_hits": behavior_hits,
                 "suppressed": counts["anomaly_suppressed"],
                 "actions": counts["action_executed"],
                 "declined": sum(1 for d in decisions.values() if not d.get("authorized")),
@@ -189,6 +193,11 @@ class AuditView:
             "anomalies": anomalies,
             "events": entries[-self.max_events :],
         }
+
+
+def _is_behavior(payload: dict[str, Any]) -> bool:
+    """Whether an anomaly payload came from (or carries) behavior findings."""
+    return payload.get("method") == "behavior" or bool(payload.get("behavior_findings"))
 
 
 SESSION_COOKIE = "tems_session"

@@ -155,6 +155,8 @@ class PolicyEnforcer:
 
     #: Rule id used for decisions forced by a threat-intel (blocklist) match.
     THREAT_INTEL_RULE_ID = "threat-intel-blocklist"
+    #: Prefix of the rule ids of decisions made for behavior findings.
+    BEHAVIOR_RULE_PREFIX = "behavior:"
 
     #: Preference order among triggered actions for very high scores.
     HIGH_SCORE_PRIORITY: tuple[Action, ...] = (
@@ -185,6 +187,7 @@ class PolicyEnforcer:
         threat_intel_requires_confirmation: bool = False,
         cooldown: CooldownModel | None = None,
         warnings: list[str] | None = None,
+        behavior: BehaviorPolicyModel | None = None,
     ) -> None:
         """Create an enforcer starting in ``default_phase``.
 
@@ -196,6 +199,7 @@ class PolicyEnforcer:
                 blocklist match needs operator approval in autonomous mode.
             cooldown: Circuit-breaker settings (defaults apply if None).
             warnings: Non-fatal policy findings (e.g. unknown feature names).
+            behavior: Response to behavior findings (defaults apply if None).
         """
         if default_phase not in phases:
             raise PolicyError(f"default phase {default_phase!r} is not defined")
@@ -206,6 +210,7 @@ class PolicyEnforcer:
         self.threat_intel_requires_confirmation = threat_intel_requires_confirmation
         self.cooldown = cooldown or CooldownModel()
         self.warnings = list(warnings or [])
+        self.behavior = behavior or BehaviorPolicyModel()
 
     @classmethod
     def from_yaml(cls, path: str | Path, dry_run: bool = True) -> PolicyEnforcer:
@@ -261,6 +266,7 @@ class PolicyEnforcer:
             threat_intel_requires_confirmation=model.threat_intel.require_confirmation,
             cooldown=model.cooldown,
             warnings=model.feature_warnings(),
+            behavior=model.behavior,
         )
 
     def set_phase(self, name: str) -> None:
@@ -327,6 +333,40 @@ class PolicyEnforcer:
             actions=[isolate],
             dry_run=self.dry_run,
             recommended_action=Action.ISOLATE_NETWORK.value,
+        )
+
+    def evaluate_behavior(self, explanation: Explanation) -> Decision:
+        """Decision for behavior findings (rules, new listeners, beaconing).
+
+        The response depends on the most severe finding, through the policy's
+        ``behavior.actions`` map (by default: low -> log, medium and high ->
+        alert_operator, critical -> kill_process). Containment needs operator
+        approval in autonomous mode unless ``behavior.require_confirmation`` is
+        false. From ``behavior.evidence_from`` up, ``capture_forensics`` runs too.
+        """
+        findings = explanation.behavior_findings
+        ranks = list(SEVERITIES)
+        top = max((f for f in findings), key=lambda f: ranks.index(f.severity), default=None)
+        severity = top.severity if top is not None else "low"
+        rule_id = self.BEHAVIOR_RULE_PREFIX + (top.rule_id if top is not None else "unknown")
+        settings = self.behavior
+        by_name: dict[str, Action] = {str(k): v for k, v in settings.actions.items()}
+        action = by_name.get(severity, Action.ALERT_OPERATOR)
+        containment = action not in (Action.LOG, Action.ALERT_OPERATOR) and not action.is_evidence
+        actions = [PlannedAction(action, rule_id, containment and settings.require_confirmation)]
+        if (
+            settings.evidence_from is not None
+            and ranks.index(severity) >= ranks.index(settings.evidence_from)
+            and action is not Action.CAPTURE_FORENSICS
+        ):
+            actions.append(PlannedAction(Action.CAPTURE_FORENSICS, rule_id, False))
+        return Decision(
+            phase=self.current_phase,
+            score=explanation.score,
+            is_anomaly=True,
+            actions=actions,
+            dry_run=self.dry_run,
+            recommended_action=action.value,
         )
 
     def _phase(self, name: str) -> Phase:
@@ -410,6 +450,39 @@ class CooldownModel(_Strict):
     duration_seconds: float = Field(120.0, gt=0)
 
 
+#: Behavior finding severities, lowest first (see :class:`tems.behavior.Severity`).
+SEVERITIES = ("low", "medium", "high", "critical")
+SeverityName = Literal["low", "medium", "high", "critical"]
+
+
+def _default_behavior_actions() -> dict[SeverityName, Action]:
+    return {
+        "low": Action.LOG,
+        "medium": Action.ALERT_OPERATOR,
+        "high": Action.ALERT_OPERATOR,
+        "critical": Action.KILL_PROCESS,
+    }
+
+
+class BehaviorPolicyModel(_Strict):
+    """``behavior``: how TEMS responds to behavior findings.
+
+    ``actions`` maps a finding's severity to the recommended action; severities
+    left out keep their default. ``kill_process`` targets the process the
+    finding is about, and is refused if its PID was reused by another process.
+    """
+
+    require_confirmation: bool = True
+    actions: dict[SeverityName, Action] = Field(default_factory=_default_behavior_actions)
+    evidence_from: SeverityName | None = "high"
+
+    @model_validator(mode="after")
+    def _fill(self) -> BehaviorPolicyModel:
+        merged = {**_default_behavior_actions(), **self.actions}
+        object.__setattr__(self, "actions", merged)  # frozen model; complete the map once
+        return self
+
+
 class PolicyModel(_Strict):
     """The whole policy document."""
 
@@ -417,6 +490,7 @@ class PolicyModel(_Strict):
     default_phase: str
     threat_intel: ThreatIntelModel = Field(default_factory=ThreatIntelModel)
     cooldown: CooldownModel = Field(default_factory=CooldownModel)
+    behavior: BehaviorPolicyModel = Field(default_factory=BehaviorPolicyModel)
     phases: dict[str, PhaseModel] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -454,7 +528,9 @@ class PolicyModel(_Strict):
 
 def _known_field_names() -> set[str]:
     names: set[str] = set()
-    for model in (PolicyModel, PhaseModel, RuleModel, ThreatIntelModel, CooldownModel):
+    for model in (
+        PolicyModel, PhaseModel, RuleModel, ThreatIntelModel, CooldownModel, BehaviorPolicyModel
+    ):  # fmt: skip
         names.update(model.model_fields)
     return names
 

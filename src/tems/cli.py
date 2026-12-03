@@ -24,6 +24,7 @@ from rich.table import Table
 
 from tems import __version__
 from tems.agent import Agent
+from tems.behavior import BehaviorEngine, BehaviorError
 from tems.collector import BaseCollector, CollectorExhausted
 from tems.detector import BaseDetector
 from tems.executor import ActionExecutor
@@ -54,6 +55,7 @@ from tems.watchdog import Watchdog, is_watchdog_child
 
 DEFAULT_CONFIG = Path("config/policy_rules.yaml")
 DEFAULT_BLOCKLIST = Path("config/blocklist.txt")
+DEFAULT_BEHAVIOR_RULES = Path("config/behavior_rules.yaml")
 
 app = typer.Typer(
     name="tems",
@@ -198,7 +200,7 @@ def _make_collector(
 ) -> BaseCollector:
     kwargs: dict[str, object] = {}
     if name == "synthetic":
-        kwargs = {"seed": seed, "ioc_rate": ioc_rate}
+        kwargs = {"seed": seed, "ioc_rate": ioc_rate}  # behavior_rate is set after training
     elif name == "pcap":
         if pcap is None:
             raise _fail("the pcap collector needs --pcap FILE")
@@ -262,6 +264,30 @@ def _load_intel(
         except (OSError, ValueError) as exc:
             raise _fail(f"cannot read blocklist {path}: {exc}") from exc
     return ThreatIntel.merge(*sources)  # STIX first: its indicators carry ATT&CK techniques
+
+
+def _load_behavior(rules: Path | None, no_behavior: bool) -> BehaviorEngine | None:
+    """Load the behavior rules (the default file is optional; checks without it still run)."""
+    if no_behavior:
+        return None
+    path = rules or DEFAULT_BEHAVIOR_RULES
+    if rules is None and not path.exists():
+        return BehaviorEngine()  # new listeners and beaconing need no rules file
+    try:
+        return BehaviorEngine.from_file(path)
+    except BehaviorError as exc:
+        raise _fail(f"cannot load behavior rules {path}:\n{exc}") from exc
+
+
+def _describe_behavior(engine: BehaviorEngine | None) -> str | None:
+    if engine is None:
+        return None
+    checks = [f"{len(engine)} rules from {engine.source}"]
+    if engine.new_listener.enabled:
+        checks.append("new listeners")
+    if engine.beaconing.enabled:
+        checks.append("beaconing")
+    return ", ".join(checks)
 
 
 def _open_audit(path: Path) -> AuditLog:
@@ -474,6 +500,36 @@ def run(
             "--no-intel", help="Disable all threat-intel matching.", rich_help_panel=PANEL_INTEL
         ),
     ] = False,
+    behavior_rules: Annotated[
+        Path | None,
+        typer.Option(
+            "--behavior-rules",
+            metavar="FILE",
+            envvar="TEMS_BEHAVIOR_RULES",
+            dir_okay=False,
+            help="Behavior rules for process launches (shells spawned by servers, encoded "
+            f"PowerShell, credential dumping...). [default: {DEFAULT_BEHAVIOR_RULES} if present]",
+            rich_help_panel=PANEL_INTEL,
+        ),
+    ] = None,
+    no_behavior: Annotated[
+        bool,
+        typer.Option(
+            "--no-behavior",
+            help="Disable behavior detection (rules, new listeners, beaconing).",
+            rich_help_panel=PANEL_INTEL,
+        ),
+    ] = False,
+    behavior_rate: Annotated[
+        float,
+        typer.Option(
+            min=0.0,
+            max=1.0,
+            help="Share of synthetic samples with a malicious process launch; also adds a "
+            "beaconing implant.",
+            rich_help_panel=PANEL_INPUT,
+        ),
+    ] = 0.0,
     interactive: Annotated[
         bool,
         typer.Option(
@@ -558,6 +614,7 @@ def run(
     source = _make_collector(collector_name, seed, ioc_rate, pcap, pcap_window)
     factory = _detector_factory(detector, source)
     intel = _load_intel(blocklist, stix, no_intel)
+    behavior = _load_behavior(behavior_rules, no_behavior)
     try:
         executor = ActionExecutor(
             dry_run=not execute,
@@ -595,6 +652,7 @@ def run(
         executor=executor,
         operator=ui,
         intel=intel,
+        behavior=behavior,
     )
     if phase:
         agent.set_phase(phase)
@@ -621,6 +679,7 @@ def run(
         audit_log=str(audit_log),
         baselines=sorted(agent.models),
         intel=f"{len(intel)} indicators from {intel.source}" if intel is not None else None,
+        behavior=_describe_behavior(behavior),
         evidence=(
             f"encrypted for Commander key {executor.commander_fingerprint}"
             if executor.commander_fingerprint
@@ -629,6 +688,7 @@ def run(
     )
     if isinstance(source, SyntheticCollector):
         source.anomaly_rate = anomaly_rate  # clean baseline, then inject attacks
+        source.behavior_rate = behavior_rate
 
     agent.audit.append(
         "run_started",
@@ -641,6 +701,7 @@ def run(
             "interactive": interactive,
             "baselines": sorted(agent.models),
             "intel_indicators": len(intel) if intel is not None else 0,
+            "behavior_rules": len(behavior) if behavior is not None else None,
             "encrypted_log": agent.audit.encrypted,
             "commander_key": executor.commander_fingerprint,
             "cooldown": enforcer.cooldown.model_dump(),
@@ -1538,6 +1599,40 @@ def report(
         raise typer.Exit(1)
 
 
+@app.command("check-behavior-rules")
+def check_behavior_rules(
+    rules: Annotated[
+        Path,
+        typer.Argument(metavar="FILE", dir_okay=False, help="Behavior rules file."),
+    ] = DEFAULT_BEHAVIOR_RULES,
+) -> None:
+    """Validate a behavior rules file and list its rules."""
+    try:
+        engine = BehaviorEngine.from_file(rules)
+    except BehaviorError as exc:
+        raise _fail(str(exc)) from exc
+    table = Table(title=f"Behavior rules {rules}", box=box.ROUNDED, header_style="bold")
+    table.add_column("Rule", style="bold cyan")
+    table.add_column("Severity")
+    table.add_column("ATT&CK")
+    table.add_column("Title")
+    for rule in engine.rules:
+        table.add_row(esc(rule.id), rule.severity.value, esc(rule.mitre_id or "-"), esc(rule.title))
+    console.print(table)
+    nl, bc = engine.new_listener, engine.beaconing
+    console.print(
+        f"New listeners: {'on, ' + nl.severity.value if nl.enabled else '[yellow]off[/]'}.  "
+        f"Beaconing: "
+        + (
+            f"on, {bc.severity.value} ({bc.min_connections} connections, jitter <= "
+            f"{bc.max_jitter:.0%}, period {bc.min_period_seconds:g}-{bc.max_period_seconds:g}s)."
+            if bc.enabled
+            else "[yellow]off[/]."
+        )
+    )
+    console.print("[bold green]Behavior rules are valid.[/]")
+
+
 @app.command("validate-config")
 def validate_config(config: ConfigOption = DEFAULT_CONFIG) -> None:
     """Validate a policy file and show its mission phases and thresholds."""
@@ -1571,6 +1666,10 @@ def validate_config(config: ConfigOption = DEFAULT_CONFIG) -> None:
         )
     else:
         console.print("Cooldown: [yellow]disabled[/].")
+    bp = enforcer.behavior
+    mapping = ", ".join(f"{k} -> {v.value}" for k, v in bp.actions.items())
+    confirm_b = "containment needs confirmation" if bp.require_confirmation else "automatic"
+    console.print(f"Behavior findings: {esc(mapping)} ({confirm_b}).")
     for warning in enforcer.warnings:
         console.print(f"[yellow]Warning:[/] {esc(warning)}")
     console.print("[bold green]Policy is valid.[/]")

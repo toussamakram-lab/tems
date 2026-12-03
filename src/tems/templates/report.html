@@ -96,6 +96,8 @@
       {% if r.suppressed %}<div class="note">+{{ r.suppressed }} suppressed by whitelist</div>{% endif %}</div>
     <div class="tile"><div class="label">Threat-intel hits</div><div class="value">{{ r.intel_hits }}</div>
       <div class="note">blocklist matches</div></div>
+    <div class="tile"><div class="label">Behavior detections</div><div class="value">{{ r.behavior_hits }}</div>
+      <div class="note">process rules, new listeners, beaconing</div></div>
     <div class="tile"><div class="label">Authorized</div><div class="value">{{ r.authorized }}</div><div class="note">operator decisions</div></div>
     <div class="tile"><div class="label">Declined</div><div class="value">{{ r.declined }}</div><div class="note">operator decisions</div></div>
     <div class="tile"><div class="label">Evidence items</div><div class="value">{{ r.evidence | length }}</div></div>
@@ -183,7 +185,7 @@
       <td>{{ a.phase }}</td>
       <td class="num"><b>{{ "%.2f" | format(a.score or 0) }}</b></td>
       <td class="mono">{% if a.mitre_id %}<b>{{ a.mitre_id }}</b><br><span class="muted">{{ a.mitre_label }}</span>{% else %}—{% endif %}</td>
-      <td>{{ a.summary }}{% if a.method == "threat_intel" %} <span class="flag critical">⚑ threat intel</span>{% endif %}</td>
+      <td>{{ a.summary }}{% if a.method == "threat_intel" %} <span class="flag critical">⚑ threat intel</span>{% endif %}{% if a.method == "behavior" %} <span class="flag critical">⚑ behavior</span>{% endif %}</td>
       <td class="mono">{{ a.recommended_action }}</td>
       <td>{{ a.operator or "autonomous" }}</td>
     </tr>

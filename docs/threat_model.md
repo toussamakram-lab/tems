@@ -115,6 +115,9 @@ physical security of the device. TEMS assumes these are protected by other means
 | Malformed STIX bundle stops the agent at start-up (T4) | A bundle without `objects` loads as an empty feed (fixed in 1.2.1); custom objects TEMS cannot use are skipped; other invalid bundles are a clean load error | `test_stix_bundle_without_objects_does_not_crash`, `test_stix_arbitrary_json_never_crashes` |
 | Malformed PCAP crashes the agent (T4) | Header checks; corrupted records end the replay; bad packets skipped | `test_corrupted_pcap_body_ends_cleanly`, `test_pcap_reader_never_crashes` |
 | Anomaly flood exhausts CPU or the log (T1/T2) | Cooldown circuit breaker; ML paused, threat intel stays on | `tests/test_cooldown.py` |
+| Flood used to hide a real attack during cooldown (T1) | High and critical behavior findings are still handled in full during cooldown | `test_high_findings_pierce_cooldown_low_ones_are_counted` |
+| Process or connection churn exhausts memory (T1) | At most 64 launches and 128 listeners per sample; command lines capped at 1 KiB; beacon tracking capped at 4096 (process, IP) pairs | `test_beacon_tracking_is_bounded` |
+| Pathological behavior rule slows the agent (T2 editing config) | Rules are trusted configuration, read with the hardened YAML loader; regular expressions are validated and capped at 300 characters | `test_invalid_rules_are_rejected_with_location` |
 | Agent killed (T2 with rights, T5) | Watchdog restarts it; crash-loop limit | `test_watchdog_restarts_a_killed_agent` |
 | Dashboard flooded (T2) | Token-bucket rate limit, bounded concurrency | `test_api_is_rate_limited` |
 | Dashboard depends on an outside server (T1, DDIL) | The page is self-contained: no CDN, nothing loaded from another host; CSP allows only its own nonce'd style and script | `test_index_page_and_security_headers` |
@@ -126,7 +129,9 @@ physical security of the device. TEMS assumes these are protected by other means
 |---|---|---|
 | Command injection into `iptables`/`netsh`/`tc` (T1/T4) | Argument lists, never a shell; validated IPs, interfaces, integers | `test_invalid_settings_rejected`, `test_detected_interface_name_is_validated` |
 | `PATH`/`PYTHONPATH` hijack of a root process (T2) | Tools resolved from trusted system paths with a scrubbed environment; watchdog child uses `sys.executable -I` | `test_tools_resolve_only_from_trusted_locations`, `test_watchdog_child_is_isolated_and_marked` |
-| Terminal or log injection misleads the operator (T2/T4) | All external strings neutralised (control, ANSI, newline, bidi characters) | `test_console_cannot_be_injected_by_a_process_name` |
+| Terminal or log injection misleads the operator (T2/T4) | All external strings neutralised (control, ANSI, newline, bidi characters), including process command lines | `test_console_cannot_be_injected_by_a_process_name`, `test_system_collector_reports_new_processes_once` |
+| Response kills the wrong process after PID reuse (T1) | `kill_process` for a behavior finding checks the process start time and refuses a reused PID; it never falls back to "the busiest process" when the finding names none; containment needs operator approval by default | `test_kill_targets_detected_process_and_refuses_reused_pid`, `test_kill_for_finding_without_process_never_falls_back_to_busiest` |
+| Attacker gets its process name whitelisted, then runs a real attack under it (T1) | The session whitelist never silences high or critical behavior findings, and is not offered for them | `test_whitelist_never_silences_severe_behavior` |
 | Unsigned code runs as root (T3) | Plugin signing; installation integrity | see Tampering |
 
 ## 6. Residual risks (accepted, with rationale)
@@ -135,7 +140,8 @@ physical security of the device. TEMS assumes these are protected by other means
 |---|---|---|
 | **A root/Administrator attacker (T5) can disable or subvert TEMS** | No user-space program can protect itself from the OS it runs on: root can stop the watchdog, patch the integrity checker, or replace Python | Secure boot, read-only system partition, AppLocker/WDAC or SELinux, EDR at OS level |
 | Entries written **after** a root compromise can be forged; the newest entries can be truncated before sync | The device holds the current MAC key; forward security protects only the past | Sync often; the C2 copy is authoritative |
-| ML evasion: low-and-slow attacks under the thresholds, gradual baseline drift | Anomaly detection is statistical | Threat intel, per-phase thresholds, periodic retraining on vetted data |
+| ML evasion: low-and-slow attacks under the thresholds, gradual baseline drift | Anomaly detection is statistical | Threat intel, behavior rules and beaconing detection, per-phase thresholds, periodic retraining on vetted data |
+| Behavior rules can be evaded (renamed tools, short-lived processes, jittered beacons) | Rules see process names and command lines, which the attacker controls; a process that exits between two samples may be missed; beacons with more than 15% jitter are not flagged | Rules on parent/child relationships and command-line patterns; keep the ML model and threat intel on; OS-level EDR |
 | Unsetting `TEMS_PLUGIN_PUBKEY` / `TEMS_INTEGRITY_PUBKEY` disables enforcement (with a warning) | Required for development; whoever controls the agent's environment controls the agent | Set them in the root-owned service configuration |
 | Overwritten keys may persist physically on flash storage | File systems and SSDs do not guarantee in-place erasure | Full-disk encryption |
 | A stolen signing key file can be brute-forced offline | It is passphrase-protected (PKCS#8, AES-256), but a weak passphrase can be guessed; `--no-passphrase` keys have no protection | Strong passphrase; keep the key offline (air-gapped signer) |
@@ -168,6 +174,7 @@ physical security of the device. TEMS assumes these are protected by other means
 
 | TEMS version | Changes to this threat model |
 |---|---|
+| Unreleased | Behavior detection: new denial-of-service rows (flood hiding an attack, process churn, slow rules), PID-reuse protection for `kill_process`, command lines neutralised, and a residual risk for rule evasion. |
 | 1.3.0 | Signing keys are passphrase-protected (residual risk narrowed to weak passphrases). The dashboard loads nothing from outside (new denial-of-service row). macOS joins the platforms, with `pf` isolation and dummynet throttling. |
 | 1.2.1 | Denial of service: a STIX bundle without `objects` raised an unhandled `AttributeError` and stopped `tems run --stix` at start-up (T4). Fixed, with a regression test. No other threat, mitigation or residual risk changed. |
 | 1.2.0 | First version. Covers plugin signing, the watchdog, the forward-secure audit log, installation integrity and the security audit. |

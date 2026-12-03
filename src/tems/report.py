@@ -5,7 +5,8 @@ so it opens offline and can be attached to a debrief, printed or archived.
 It summarises:
 
 * mission window and duration, runs, phases visited;
-* samples processed, anomalies, threat-intel hits, suppressed anomalies;
+* samples processed, anomalies, threat-intel hits, behavior detections,
+  suppressed anomalies;
 * operator decisions (authorized / declined) and whitelisting;
 * actions taken (executed, dry-run, failed);
 * every piece of forensic evidence with its SHA-256;
@@ -67,6 +68,7 @@ class MissionReport:
     samples_exact: bool = True
     anomalies: int = 0
     intel_hits: int = 0
+    behavior_hits: int = 0
     suppressed: int = 0
     authorized: int = 0
     declined: int = 0
@@ -144,6 +146,8 @@ def build_report(log: AuditLog, title: str = "TEMS After-Action Report") -> Miss
             report.anomalies_by_phase[payload.get("phase") or "?"] += 1
             if payload.get("method") == "threat_intel":
                 report.intel_hits += 1
+            if payload.get("method") == "behavior" or payload.get("behavior_findings"):
+                report.behavior_hits += 1
             anomalies[entry["seq"]] = {
                 "seq": entry["seq"],
                 "ts": ts,

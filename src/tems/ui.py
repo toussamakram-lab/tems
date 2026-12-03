@@ -114,6 +114,7 @@ class RichConsoleUI:
         baselines: list[str] | None = None,
         intel: str | None = None,
         evidence: str | None = None,
+        behavior: str | None = None,
     ) -> None:
         """Print the start-up banner with the run configuration.
 
@@ -127,6 +128,7 @@ class RichConsoleUI:
             baselines: Phases with a trained or loaded baseline.
             intel: Description of the loaded blocklist, or None if disabled.
             evidence: How forensic evidence is protected (e.g. the Commander key).
+            behavior: Description of the behavior rules, or None if disabled.
         """
         self.phase = phase
         self.mode = "DRY-RUN" if dry_run else "EXECUTE"
@@ -139,6 +141,7 @@ class RichConsoleUI:
         if baselines is not None:
             grid.add_row("Baselines", esc(", ".join(baselines) or "none"))
         grid.add_row("Threat intel", esc(intel) if intel else "[dim]disabled[/]")
+        grid.add_row("Behavior", esc(behavior) if behavior else "[dim]disabled[/]")
         grid.add_row(
             "Evidence",
             esc(evidence) if evidence else "[yellow]plaintext[/] (no Commander key)",
@@ -189,6 +192,10 @@ class RichConsoleUI:
             "Threat-intel matches", f"[red]{stats.intel_hits}[/]" if stats.intel_hits else "0"
         )
         table.add_row(
+            "Behavior detections",
+            f"[red]{stats.behavior_hits}[/]" if stats.behavior_hits else "0",
+        )
+        table.add_row(
             "Whitelisted items / suppressed anomalies",
             f"{stats.whitelisted} / {stats.suppressed}",
         )
@@ -216,7 +223,7 @@ class RichConsoleUI:
     def _render_status(self) -> RenderableType:
         s = self._stats
         grid = Table.grid(expand=True)
-        for _ in range(7):
+        for _ in range(8):
             grid.add_column(justify="center")
         state = (
             "[bold black on yellow] COOLDOWN [/]"
@@ -229,6 +236,7 @@ class RichConsoleUI:
             f"[dim]samples[/]\n[bold]{s.samples}[/]",
             f"[dim]anomalies[/]\n[bold {'red' if s.anomalies else 'green'}]{s.anomalies}[/]",
             f"[dim]intel hits[/]\n[bold {'red' if s.intel_hits else 'green'}]{s.intel_hits}[/]",
+            f"[dim]behavior[/]\n[bold {'red' if s.behavior_hits else 'green'}]{s.behavior_hits}[/]",
             f"[dim]last score[/]\n[bold]{last}[/]",
             f"[dim]mode[/]\n{self._mode_badge()}",
             f"[dim]state[/]\n{state}",
@@ -257,6 +265,9 @@ class RichConsoleUI:
         if explanation.intel_matches:
             factors = self._intel_table(explanation)
             title = "[bold red]THREAT INTEL MATCH[/]"
+        elif explanation.behavior_findings:
+            factors = self._behavior_table(explanation)
+            title = "[bold red]BEHAVIOR DETECTED[/]"
         else:
             factors = self._factor_table(explanation)
             title = "[bold red]ANOMALY DETECTED[/]"
@@ -322,6 +333,29 @@ class RichConsoleUI:
         for m in explanation.intel_matches:
             remote = f"{m.ip}:{m.port}" if m.port else m.ip
             table.add_row(esc(remote), esc(m.process or "?"), esc(m.indicator), esc(m.note))
+        return table
+
+    @staticmethod
+    def _behavior_table(explanation: Explanation) -> Table:
+        colours = {"low": "dim", "medium": "yellow", "high": "red", "critical": "bold red"}
+        table = Table(box=box.SIMPLE, header_style="bold", expand=True)
+        table.add_column("Severity")
+        table.add_column("Detection", style="bold")
+        table.add_column("Process")
+        table.add_column("Details")
+        for f in explanation.behavior_findings:
+            who = clean(f.process or "?", 80)
+            if f.pid is not None:
+                who += f" ({f.pid})"
+            if f.parent:
+                who += f" < {clean(f.parent, 80)}"
+            colour = colours.get(f.severity, "red")
+            table.add_row(
+                f"[{colour}]{esc(f.severity.upper())}[/]",
+                esc(clean(f.title, 120)),
+                esc(who),
+                esc(clean(f.detail or f.cmdline, 200)),
+            )
         return table
 
     def confirm(self, decision: Decision) -> bool | None:

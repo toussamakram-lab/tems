@@ -20,6 +20,7 @@ from tems.mitre import technique_for_features
 from tems.sanitize import clean
 
 if TYPE_CHECKING:
+    from tems.behavior import BehaviorFinding
     from tems.intel import IntelMatch
 
 log = logging.getLogger(__name__)
@@ -86,7 +87,9 @@ class Explanation:
     """An anomaly score with its ranked contributing features and a summary.
 
     ``intel_matches`` is set (and ``method`` is ``"threat_intel"``) when the
-    score comes from a blocklist hit rather than the ML model.
+    score comes from a blocklist hit rather than the ML model;
+    ``behavior_findings`` (``method`` ``"behavior"``) when it comes from a
+    behavior rule, a new listener or beaconing (see :mod:`tems.behavior`).
 
     ``mitre_id`` / ``mitre_name`` / ``mitre_label`` give the possible ATT&CK
     technique: for ML anomalies, the one mapped to the most influential
@@ -99,6 +102,7 @@ class Explanation:
     contributions: list[Contribution] = field(default_factory=list)
     summary: str = ""
     intel_matches: tuple[IntelMatch, ...] = ()
+    behavior_findings: tuple[BehaviorFinding, ...] = ()
     mitre_id: str | None = None
     mitre_name: str | None = None
     mitre_label: str | None = None

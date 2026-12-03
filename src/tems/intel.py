@@ -405,6 +405,7 @@ def anomaly_subjects(
     """What an anomaly is "about", as whitelist keys like ``process:x`` or ``ip:1.2.3.4``.
 
     * Blocklist hits: the matched IPs and their processes.
+    * Behavior findings: the processes (and, for beaconing, the IPs) involved.
     * Network-driven ML anomalies: remote IPs not seen while training the
       baseline (``known_ips``), with their processes. If every destination is
       known, the process with the most connections.
@@ -419,6 +420,14 @@ def anomaly_subjects(
             subjects.append(f"ip:{match.ip}")
             if match.process:
                 subjects.append(f"process:{match.process}")
+        return list(dict.fromkeys(subjects))
+
+    if explanation.behavior_findings:
+        for finding in explanation.behavior_findings:
+            if finding.ip:
+                subjects.append(f"ip:{finding.ip}")
+            if finding.process:
+                subjects.append(f"process:{finding.process}")
         return list(dict.fromkeys(subjects))
 
     if NETWORK_FEATURES.intersection(explanation.top_features) and sample.endpoints:

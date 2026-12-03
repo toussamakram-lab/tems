@@ -1,0 +1,204 @@
+# TEMS behavior rules: what a process launch must look like to be reported.
+#
+# Every condition listed under `match` must hold; a list means "any of these".
+#   name / parent_name   process name, case-insensitive, ".exe" optional
+#   path_contains        part of the executable's path ("/" or "\" both work)
+#   cmdline_contains     part of the command line, case-insensitive
+#   cmdline_regex        Python regular expression, case-insensitive (max 300 chars)
+#   user                 account name ("DOMAIN\user" also matches "user")
+#
+# severity decides the response (see `behavior:` in policy_rules.yaml):
+#   low -> log, medium/high -> alert_operator, critical -> kill_process
+#   (killing needs operator approval unless the policy says otherwise).
+#
+# Check edits with:  tems check-behavior-rules config/behavior_rules.yaml
+version: 1
+
+new_listener:
+  enabled: true
+  severity: medium
+
+beaconing:
+  enabled: true
+  severity: medium
+  min_connections: 6        # evenly spaced connection starts before reporting
+  max_jitter: 0.15          # standard deviation / mean of the intervals
+  min_period_seconds: 5
+  max_period_seconds: 3600
+
+rules:
+  # -- initial access / execution ---------------------------------------------
+  - id: server-spawned-shell
+    title: Shell started by a server process
+    description: A web, database or mail server starting a shell is the classic sign of a web shell or an exploited service.
+    severity: high
+    mitre_id: T1505.003
+    mitre_name: "Server Software Component: Web Shell"
+    match:
+      parent_name: [nginx, apache2, httpd, lighttpd, w3wp, php-fpm, php-cgi, tomcat, tomcat9,
+                    mysqld, postgres, sqlservr, mongod, redis-server, exim4, postfix, sendmail]
+      name: [sh, bash, dash, zsh, ksh, cmd, powershell, pwsh]
+
+  - id: office-spawned-script-host
+    title: Script host started by an Office application
+    description: Documents with malicious macros start a shell or a living-off-the-land binary.
+    severity: high
+    mitre_id: T1204.002
+    mitre_name: "User Execution: Malicious File"
+    match:
+      parent_name: [winword, excel, powerpnt, outlook, msaccess, mspub, onenote, visio, acrord32]
+      name: [cmd, powershell, pwsh, wscript, cscript, mshta, rundll32, regsvr32, certutil, bitsadmin]
+
+  - id: encoded-powershell
+    title: Encoded PowerShell command
+    description: Base64-encoded commands hide what PowerShell runs.
+    severity: high
+    mitre_id: T1059.001
+    mitre_name: "Command and Scripting Interpreter: PowerShell"
+    match:
+      name: [powershell, pwsh]
+      cmdline_regex: '(?:^|\s)[-/]e(?:c|nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{20,}'
+
+  - id: download-and-execute
+    title: Download piped straight into an interpreter
+    description: A download cradle runs remote code without writing it to disk first.
+    severity: high
+    mitre_id: T1105
+    mitre_name: Ingress Tool Transfer
+    match:
+      cmdline_regex: '(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|da|z|k)?sh\b|downloadstring\s*\(|\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|]*\|\s*(?:iex|invoke-expression)\b'
+
+  - id: certutil-download
+    title: certutil used to download a file
+    severity: high
+    mitre_id: T1105
+    mitre_name: Ingress Tool Transfer
+    match:
+      name: [certutil]
+      cmdline_contains: [urlcache, verifyctl]
+
+  - id: signed-binary-proxy
+    title: System binary running remote or script content
+    description: mshta, regsvr32 and rundll32 can run scripts or remote code while looking legitimate.
+    severity: high
+    mitre_id: T1218
+    mitre_name: System Binary Proxy Execution
+    match:
+      name: [mshta, regsvr32, rundll32]
+      cmdline_regex: 'https?://|javascript:|vbscript:|scrobj\.dll'
+
+  - id: reverse-shell
+    title: Reverse shell
+    severity: high
+    mitre_id: T1059.004
+    mitre_name: "Command and Scripting Interpreter: Unix Shell"
+    match:
+      cmdline_regex: '/dev/(?:tcp|udp)/[\w.-]+/\d+|\bpty\.spawn\('
+
+  - id: netcat-exec
+    title: Netcat binding a shell to a connection
+    severity: high
+    mitre_id: T1059
+    mitre_name: Command and Scripting Interpreter
+    match:
+      name: [nc, ncat, netcat, nc.traditional, nc.openbsd]
+      cmdline_regex: '(?:^|\s)-[a-z]*[ec]\s'
+
+  - id: run-from-temp
+    title: Program started from a temporary directory
+    description: Droppers often run their payload from a world-writable temporary folder.
+    severity: medium
+    mitre_id: T1204
+    mitre_name: User Execution
+    match:
+      path_contains: [/tmp/, /dev/shm/, /var/tmp/, /appdata/local/temp/, /windows/temp/]
+
+  # -- credential access ------------------------------------------------------
+  - id: mimikatz
+    title: Mimikatz credential dumper
+    severity: critical
+    mitre_id: T1003.001
+    mitre_name: "OS Credential Dumping: LSASS Memory"
+    match:
+      name: [mimikatz, mimikatz64, mimidrv]
+
+  - id: credential-dumping
+    title: Credential dumping command
+    description: Reading LSASS memory or the SAM hive exposes every password hash on the host.
+    severity: critical
+    mitre_id: T1003
+    mitre_name: OS Credential Dumping
+    match:
+      cmdline_regex: 'sekurlsa::|lsadump::|privilege::debug|comsvcs(?:\.dll)?[,\s]+(?:#24|minidump)|procdump(?:64)?(?:\.exe)?\s.*-ma\s+lsass|reg(?:\.exe)?\s+save\s+hklm\\(?:sam|security)\b'
+
+  - id: shadow-file-read
+    title: Password hash file read
+    severity: high
+    mitre_id: T1003.008
+    mitre_name: "OS Credential Dumping: /etc/passwd and /etc/shadow"
+    match:
+      name: [cat, cp, less, more, head, tail, unshadow, base64, xxd, dd]
+      cmdline_contains: [/etc/shadow, /etc/gshadow]
+
+  # -- discovery --------------------------------------------------------------
+  - id: network-scanner
+    title: Network scanner
+    severity: medium
+    mitre_id: T1046
+    mitre_name: Network Service Discovery
+    match:
+      name: [nmap, masscan, zmap, rustscan, naabu]
+
+  # -- persistence ------------------------------------------------------------
+  - id: scheduled-task-created
+    title: Scheduled task created
+    severity: medium
+    mitre_id: T1053.005
+    mitre_name: "Scheduled Task/Job: Scheduled Task"
+    match:
+      name: [schtasks]
+      cmdline_contains: [/create]
+
+  - id: run-key-added
+    title: Autostart registry key added
+    severity: medium
+    mitre_id: T1547.001
+    mitre_name: "Boot or Logon Autostart Execution: Registry Run Keys"
+    match:
+      name: [reg]
+      cmdline_regex: '\badd\b.*\\currentversion\\(?:run|runonce)\b'
+
+  - id: service-enabled
+    title: Service set to start at boot
+    severity: low
+    mitre_id: T1543.002
+    mitre_name: "Create or Modify System Process: Systemd Service"
+    match:
+      name: [systemctl]
+      cmdline_regex: '\benable\b'
+
+  # -- defense evasion / impact -----------------------------------------------
+  - id: security-tools-disabled
+    title: Firewall, antivirus or audit turned off
+    severity: high
+    mitre_id: T1562.001
+    mitre_name: "Impair Defenses: Disable or Modify Tools"
+    match:
+      cmdline_regex: 'set-mppreference\b.*-disable\w+\s+\$?(?:true|1)\b|advfirewall\s+set\s+\w+\s+state\s+off|\bufw\s+disable\b|systemctl\s+(?:stop|disable|mask)\s+(?:firewalld|apparmor|auditd|ufw)\b|\bsetenforce\s+0\b|\bauditctl\s+-e\s*0\b'
+
+  - id: logs-cleared
+    title: Event logs cleared
+    severity: high
+    mitre_id: T1070.001
+    mitre_name: "Indicator Removal: Clear Windows Event Logs"
+    match:
+      cmdline_regex: '\bwevtutil(?:\.exe)?\s+(?:cl|clear-log)\b|\bclear-eventlog\b|journalctl\s.*--vacuum'
+
+  - id: backups-deleted
+    title: Shadow copies or backups deleted
+    description: Ransomware deletes backups before encrypting so the victim cannot recover.
+    severity: critical
+    mitre_id: T1490
+    mitre_name: Inhibit System Recovery
+    match:
+      cmdline_regex: '\bvssadmin(?:\.exe)?\s+delete\s+shadows\b|\bshadowcopy\s+delete\b|\bwbadmin(?:\.exe)?\s+delete\s+(?:catalog|systemstatebackup)\b|\bbcdedit\b.*\brecoveryenabled\s+no\b'

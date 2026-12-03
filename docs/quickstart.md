@@ -215,6 +215,65 @@ tems run --blocklist /etc/tems/blocklist.txt ...   # or TEMS_BLOCKLIST; --no-int
 Matching is fully offline. The example entries use documentation address ranges
 (RFC 5737/3849); replace them with your mission's indicators.
 
+## Behavior detection
+
+The ML model sees host counters, so a careful attacker who stays "low and slow" can
+hide from it. Behavior detection looks at **what** happens instead, on every sample:
+
+- **Process-launch rules** (`config/behavior_rules.yaml`, 19 by default): a shell started
+  by a web or database server, a script host started by Office, encoded PowerShell,
+  `curl ... | sh` and `IEX (...DownloadString(...))` cradles, Mimikatz and LSASS dumps,
+  shadow-copy deletion, disabled firewalls and antivirus, cleared event logs, new
+  scheduled tasks and Run keys, reverse shells, scanners. Each rule has a severity and an
+  ATT&CK technique.
+- **New listening ports**: a TCP port that starts listening after start-up (or training)
+  is reported once, e.g. a bind shell.
+- **Beaconing**: a process that connects to the same IP on a regular timer
+  (at least 6 times, jitter at most 15%, every 5 s to 1 h) is reported as C2 traffic,
+  however little data it sends.
+
+A finding bypasses the ML model, shows a red **BEHAVIOR DETECTED** panel and is answered
+according to the policy's `behavior` section:
+
+```yaml
+behavior:
+  require_confirmation: true      # containment never runs unattended
+  actions: {low: log, medium: alert_operator, high: alert_operator, critical: kill_process}
+  evidence_from: high             # capture_forensics from this severity up
+```
+
+`kill_process` targets the detected process, and is refused if its PID now belongs to a
+different process; for a finding that names no single process (beaconing, a listener
+whose owner is unknown), nothing is killed. High and critical findings are handled even
+during cooldown, are never silenced by the session whitelist (an attacker can choose a
+process name), and a finding during training keeps that sample out of the baseline.
+
+```bash
+tems check-behavior-rules config/behavior_rules.yaml     # validate and list the rules
+tems run --behavior-rules my_rules.yaml ...              # or TEMS_BEHAVIOR_RULES
+tems run --no-behavior ...                               # disable it
+tems run --synthetic --anomaly-rate 0 --behavior-rate 0.05 --iterations 300   # demo
+```
+
+A rule matches when **all** its conditions hold; a list means "any of":
+
+```yaml
+rules:
+  - id: server-spawned-shell
+    title: Shell started by a server process
+    severity: high                       # low | medium | high | critical
+    mitre_id: T1505.003
+    mitre_name: "Server Software Component: Web Shell"
+    match:
+      parent_name: [nginx, httpd, w3wp]  # case-insensitive, ".exe" optional
+      name: [sh, bash, cmd, powershell]
+      # also: path_contains, cmdline_contains, cmdline_regex (max 300 chars), user
+```
+
+Process names and command lines are attacker-controlled: an attacker who renames a tool
+evades a name-only rule. Prefer rules on parent/child relationships and command-line
+patterns, and keep the ML model on as a second line.
+
 ## Whitelisting false positives
 
 In `--interactive` mode, when the operator **declines** an action, TEMS offers:
@@ -802,6 +861,7 @@ tems decrypt-evidence Decrypt Commander's-eyes-only evidence
 tems restore          Remove TEMS network isolation and throttling
 tems verify-log       Check an audit log's hash chain (and MACs with --mac-key)
 tems validate-config  Validate a policy file and show its phases and thresholds
+tems check-behavior-rules  Validate a behavior rules file and list its rules
 tems plugins          List collector and detector plugins
 ```
 
@@ -821,6 +881,9 @@ Common `run` options:
 | `--blocklist FILE` | `config/blocklist.txt` if present | IOC blocklist (env `TEMS_BLOCKLIST`) |
 | `--stix FILE` | – | STIX 2.1 bundle of indicators (repeatable; env `TEMS_STIX`) |
 | `--no-intel` | off | Disable all threat-intel matching |
+| `--behavior-rules FILE` | `config/behavior_rules.yaml` if present | Process-launch rules (env `TEMS_BEHAVIOR_RULES`) |
+| `--no-behavior` | off | Disable behavior detection (rules, new listeners, beaconing) |
+| `--behavior-rate R` | 0 | Synthetic only: share of samples with a malicious process launch, plus a beacon |
 | `--watchdog` | off | Supervise the agent and restart it if it is killed |
 | `--ioc-rate R` | 0.25 | Synthetic only: share of attacks that contact a blocklisted IP |
 | `--iterations N` | 0 (forever) | Samples to monitor |

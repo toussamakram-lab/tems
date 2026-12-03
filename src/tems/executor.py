@@ -122,7 +122,13 @@ class ActionContext:
         recommended_action: The action TEMS recommended.
         contributions: Top contributing features, as dicts.
         intel_matches: Blocklist matches, as dicts.
+        behavior_findings: Behavior findings, as dicts.
         subjects: Processes / IPs the anomaly is about.
+        target_pid: Process ``kill_process`` should terminate (None: the busiest).
+        target_create_time: Its start time; the kill is refused if the PID now
+            belongs to a different process (PID reuse).
+        target_required: Kill only ``target_pid`` (with its start time); never
+            fall back to the busiest process. Set for behavior findings.
     """
 
     anomaly_seq: int | None = None
@@ -135,7 +141,11 @@ class ActionContext:
     recommended_action: str | None = None
     contributions: tuple[dict[str, Any], ...] = ()
     intel_matches: tuple[dict[str, Any], ...] = ()
+    behavior_findings: tuple[dict[str, Any], ...] = ()
     subjects: tuple[str, ...] = ()
+    target_pid: int | None = None
+    target_create_time: float | None = None
+    target_required: bool = False
 
 
 #: Where system tools are looked up on POSIX, regardless of the caller's PATH.
@@ -358,7 +368,8 @@ class ActionExecutor:
 
         Args:
             action: The action to perform.
-            target_pid: Process to kill for ``kill_process``; picks one if None.
+            target_pid: Process to kill for ``kill_process``; defaults to the
+                context's target, else the busiest process.
             context: The anomaly being responded to (used by ``capture_forensics``).
         """
         try:
@@ -370,7 +381,7 @@ class ActionExecutor:
             Action.ALERT_OPERATOR: lambda: self._result(act.value, True, "operator alerted"),
             Action.ISOLATE_NETWORK: self.isolate_network,
             Action.THROTTLE_NETWORK: self.throttle_network,
-            Action.KILL_PROCESS: lambda: self.kill_process(target_pid),
+            Action.KILL_PROCESS: lambda: self._kill_target(target_pid, context),
             Action.SNAPSHOT_EVIDENCE: self.snapshot_evidence,
             Action.CAPTURE_FORENSICS: lambda: self.capture_forensics(context),
         }
@@ -655,11 +666,31 @@ class ActionExecutor:
 
     # -- kill process --------------------------------------------------------------
 
-    def kill_process(self, pid: int | None = None) -> ExecutionResult:
+    def _kill_target(self, pid: int | None, context: ActionContext | None) -> ExecutionResult:
+        """``kill_process`` for an explicit PID, else the context's target, else the busiest."""
+        if pid is not None:
+            return self.kill_process(pid)
+        if context is not None and context.target_required:
+            if context.target_pid is None or context.target_create_time is None:
+                return self._result(
+                    Action.KILL_PROCESS.value,
+                    False,
+                    "the detection names no single process to kill; nothing was killed",
+                )
+            return self.kill_process(context.target_pid, context.target_create_time)
+        if context is not None and context.target_pid is not None:
+            return self.kill_process(context.target_pid, context.target_create_time)
+        return self.kill_process()
+
+    def kill_process(
+        self, pid: int | None = None, create_time: float | None = None
+    ) -> ExecutionResult:
         """Terminate ``pid``, or the busiest non-protected process if None.
 
         The process gets a graceful terminate first and is killed if it has
-        not exited after 3 seconds.
+        not exited after 3 seconds. With ``create_time``, the kill is refused
+        if ``pid`` now belongs to a process started at a different time: the
+        original exited and the PID was reused.
         """
         action = Action.KILL_PROCESS.value
         try:
@@ -668,6 +699,15 @@ class ActionExecutor:
             return self._result(action, False, f"no process with pid {pid}")
         if proc is None:
             return self._result(action, False, "no candidate process found")
+        if pid is not None and create_time is not None:
+            try:
+                reused = abs(proc.create_time() - create_time) > 0.01
+            except psutil.Error:
+                reused = True
+            if reused:
+                return self._result(
+                    action, False, f"pid {pid} now belongs to another process; not killed"
+                )
 
         try:
             label = f"pid {proc.pid} ({proc.name()})"

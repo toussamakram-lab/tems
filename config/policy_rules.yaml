@@ -48,6 +48,22 @@ cooldown:
   window_seconds: 60
   duration_seconds: 120
 
+# Response to behavior findings (config/behavior_rules.yaml: suspicious process
+# launches, new listening ports, beaconing). The most severe finding picks the
+# action. kill_process targets the process that was detected, and is refused if
+# its PID now belongs to another process. With require_confirmation, containment
+# (kill/isolate/throttle) never runs in autonomous mode without an operator.
+# From evidence_from up, capture_forensics also runs. High and critical findings
+# are processed even during cooldown.
+behavior:
+  require_confirmation: true
+  actions:
+    low: log
+    medium: alert_operator
+    high: alert_operator
+    critical: kill_process
+  evidence_from: high
+
 phases:
   garrison:
     description: >

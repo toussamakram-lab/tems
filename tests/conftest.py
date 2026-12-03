@@ -30,7 +30,8 @@ def no_ambient_audit_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TEMS_COMMANDER_PASSPHRASE", raising=False)
     monkeypatch.delenv("TEMS_STIX", raising=False)
     for name in ("TEMS_PLUGIN_PUBKEY", "TEMS_INTEGRITY_PUBKEY", "TEMS_AUDIT_MAC_STATE",
-                 "TEMS_DASHBOARD_TOKEN", "TEMS_WATCHDOG_CHILD"):  # fmt: skip
+                 "TEMS_DASHBOARD_TOKEN", "TEMS_WATCHDOG_CHILD", "TEMS_SIGNING_PASSPHRASE",
+                 "TEMS_BEHAVIOR_RULES"):  # fmt: skip
         monkeypatch.delenv(name, raising=False)
 
 

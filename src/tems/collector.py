@@ -41,6 +41,34 @@ class Endpoint:
 
 
 @dataclass(frozen=True)
+class ProcessEvent:
+    """A process that started since the previous sample.
+
+    All text fields come from the process table and are attacker-controlled:
+    collectors neutralise control, ANSI and bidi characters and cap their length.
+    """
+
+    pid: int
+    name: str
+    ppid: int | None = None
+    parent_name: str | None = None
+    exe: str | None = None
+    cmdline: str = ""
+    user: str | None = None
+    create_time: float | None = None
+
+
+@dataclass(frozen=True)
+class Listener:
+    """A local TCP port in the LISTEN state, with the process that owns it."""
+
+    port: int
+    address: str = ""
+    pid: int | None = None
+    process: str | None = None
+
+
+@dataclass(frozen=True)
 class Sample:
     """One observation of the host.
 
@@ -50,12 +78,18 @@ class Sample:
         endpoints: Remote endpoints of active connections, used for threat-intel
             matching and operator whitelisting. Not seen by the detector.
         top_process: Name of the busiest process, if the collector tracks it.
+        processes_started: Processes that started since the previous sample, for
+            behavior rules. Not seen by the detector.
+        listeners: Listening TCP ports, for new-listener detection. Not seen by
+            the detector.
     """
 
     timestamp: float
     features: dict[str, float] = field(default_factory=dict)
     endpoints: tuple[Endpoint, ...] = ()
     top_process: str | None = None
+    processes_started: tuple[ProcessEvent, ...] = ()
+    listeners: tuple[Listener, ...] = ()
 
     @property
     def remote_ips(self) -> list[str]:

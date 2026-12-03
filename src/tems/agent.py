@@ -1,4 +1,4 @@
-"""The agent loop: collect -> intel -> detect -> explain -> decide -> (confirm) -> act -> audit.
+"""The agent loop: collect -> intel -> behavior -> detect -> explain -> decide -> act -> audit.
 
 **Per-phase baselines.** Normal behaviour differs by mission phase (garrison is
 busy, EMCON is nearly silent), so the agent keeps one detector per phase in
@@ -7,6 +7,13 @@ Models can be saved to and loaded from a directory.
 
 **Threat intel first.** If a sample's remote endpoints match the blocklist,
 the ML model is bypassed: score 1.0, recommended action ``isolate_network``.
+
+**Behavior next.** Every sample also goes through the behavior engine
+(:mod:`tems.behavior`): process-launch rules, new listening ports and
+beaconing. A finding bypasses the ML model too; the policy's ``behavior``
+section maps its severity to a response. Behavior detection keeps working
+while the circuit breaker is in cooldown (high and critical findings) and
+while a baseline is trained (the sample is kept out of the baseline).
 
 **Who carries out the recommended action:**
 
@@ -36,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from tems.behavior import BehaviorEngine, BehaviorFinding, Severity, top_severity
 from tems.collector import BaseCollector, Sample
 from tems.detector import BaseDetector
 from tems.executor import ActionContext, ActionExecutor, ExecutionResult
@@ -99,6 +107,7 @@ class CircuitBreaker:
         self.suppressed = 0
         self.intel_suppressed = 0
         self.intel_handled = False
+        self.behavior_suppressed = 0
 
     def record(self, now: float) -> bool:
         """Record an anomaly at ``now``; True if this one trips the breaker."""
@@ -111,7 +120,7 @@ class CircuitBreaker:
             self._recent.clear()
             self.active_until = now + self.settings.duration_seconds
             self.started_at = now
-            self.suppressed = self.intel_suppressed = 0
+            self.suppressed = self.intel_suppressed = self.behavior_suppressed = 0
             self.intel_handled = False
             return True
         return False
@@ -123,6 +132,7 @@ class CircuitBreaker:
             "suppressed_samples": self.suppressed,
             "intel_matches_counted": self.intel_suppressed,
             "intel_match_handled": self.intel_handled,
+            "behavior_findings_counted": self.behavior_suppressed,
         }
         self.active_until = self.started_at = None
         return summary
@@ -135,6 +145,7 @@ class RunStats:
     samples: int = 0
     anomalies: int = 0
     intel_hits: int = 0
+    behavior_hits: int = 0
     suppressed: int = 0
     whitelisted: int = 0
     authorized: int = 0
@@ -168,6 +179,7 @@ class Agent:
         intel: Blocklist checked before the ML model; None disables it.
         heartbeat_every: Write a ``heartbeat`` entry with the run counters every
             this many samples (0 disables), so totals survive a hard kill.
+        behavior: Behavior engine run on every sample; None disables it.
     """
 
     def __init__(
@@ -182,6 +194,7 @@ class Agent:
         operator: OperatorInterface | None = None,
         intel: ThreatIntel | None = None,
         heartbeat_every: int = 300,
+        behavior: BehaviorEngine | None = None,
     ) -> None:
         """Wire the pipeline together; nothing is collected until train_baseline()."""
         if detector_factory is None:
@@ -203,6 +216,7 @@ class Agent:
         self.executor = executor if executor is not None else ActionExecutor(dry_run=True)
         self.operator = operator
         self.intel = intel
+        self.behavior = behavior
         self.whitelist = Whitelist(intel)
         self.stats = RunStats()
         self.heartbeat_every = heartbeat_every
@@ -241,10 +255,11 @@ class Agent:
         The samples should represent normal activity *for that phase*.
 
         Baseline poisoning protection: every sample is checked against the
-        blocklist first. A match is handled as a threat-intel anomaly right
-        away (alert, audit, response: it needs no model) and the sample is
-        kept out of the baseline, so an attacker active during training is
-        neither missed nor learned as "normal".
+        blocklist and the behavior rules first. A match is handled as an
+        anomaly right away (alert, audit, response: it needs no model) and the
+        sample is kept out of the baseline, so an attacker active during
+        training is neither missed nor learned as "normal". The listening
+        ports of clean samples become the behavior engine's known listeners.
 
         Raises:
             PolicyError: if the phase is not defined in the policy.
@@ -263,6 +278,7 @@ class Agent:
                     break
                 sample = self.collector.collect()
                 matches = self.intel.match(sample) if self.intel is not None else []
+                findings = self._behavior(sample)
                 if matches:
                     rejected += 1
                     self.audit.append(
@@ -270,9 +286,19 @@ class Agent:
                         {"phase": phase, "reason": "threat intel match",
                          "ips": [m.ip for m in matches]},
                     )  # fmt: skip
-                    self.process(sample)
+                    self._process(sample, findings)
+                elif findings:
+                    rejected += 1
+                    self.audit.append(
+                        "baseline_sample_rejected",
+                        {"phase": phase, "reason": "behavior detected",
+                         "rules": sorted({f.rule_id for f in findings})},
+                    )  # fmt: skip
+                    self._process(sample, findings)
                 else:
                     samples.append(sample)
+                    if self.behavior is not None:
+                        self.behavior.learn(sample)
                 if interval:
                     time.sleep(interval)
         finally:
@@ -281,7 +307,7 @@ class Agent:
         if len(samples) < max(2, n_samples // 2):
             raise ValueError(
                 f"only {len(samples)} clean samples for the {phase!r} baseline "
-                f"({rejected} rejected by threat intel)"
+                f"({rejected} rejected by threat intel or behavior rules)"
             )
 
         detector = self.detector_factory()
@@ -332,6 +358,8 @@ class Agent:
         try:
             for _ in range(n_samples):
                 sample = self.collector.collect()
+                if self.behavior is not None:
+                    self.behavior.learn(sample)
                 if self.intel is None or not self.intel.match(sample):
                     scores.append(model.score(sample))
                 if interval:
@@ -435,31 +463,46 @@ class Agent:
         return self.process(self.collector.collect())
 
     def process(self, sample: Sample) -> Decision:
-        """Run one sample through intel, detection, policy, operator and response.
+        """Run one sample through intel, behavior, detection, policy, operator and response.
 
-        Blocklist matches need no model, so they are handled even before any
-        baseline exists (e.g. during training). While the circuit breaker is in
-        cooldown, ML detection is skipped (see :meth:`_process_in_cooldown`).
+        Blocklist matches and behavior findings need no model, so they are
+        handled even before any baseline exists (e.g. during training). While
+        the circuit breaker is in cooldown, ML detection is skipped (see
+        :meth:`_process_in_cooldown`).
         """
+        return self._process(sample, self._behavior(sample))
+
+    def _behavior(self, sample: Sample) -> list[BehaviorFinding]:
+        """Behavior findings for ``sample`` (call exactly once per sample: it keeps state)."""
+        return self.behavior.evaluate(sample) if self.behavior is not None else []
+
+    def _process(self, sample: Sample, findings: list[BehaviorFinding]) -> Decision:
         now = sample.timestamp
         if self.breaker.active_until is not None:
             if now < self.breaker.active_until:
-                return self._process_in_cooldown(sample)
+                return self._process_in_cooldown(sample, findings)
             self._end_cooldown(now)
-        decision = self._process_now(sample)
+        decision = self._process_now(sample, findings)
         if (decision.is_anomaly and not decision.suppressed) and self.breaker.record(now):
             self._start_cooldown(now)
         return decision
 
-    def _process_now(self, sample: Sample) -> Decision:
+    def _process_now(self, sample: Sample, findings: list[BehaviorFinding]) -> Decision:
         """Full processing of one sample (no cooldown check)."""
         phase = self.phase
         baseline_phase: str | None = None
         matches = self.intel.match(sample) if self.intel is not None else []
+        if findings:
+            self.stats.behavior_hits += 1
         if matches:
             explanation = ThreatIntel.explain(matches)
+            if findings:  # keep them on record alongside the blocklist hit
+                explanation = dataclasses.replace(explanation, behavior_findings=tuple(findings))
             decision = self.enforcer.evaluate_threat_intel(explanation)
             self.stats.intel_hits += 1
+        elif findings:
+            explanation = BehaviorEngine.explain(findings)
+            decision = self.enforcer.evaluate_behavior(explanation)
         else:
             baseline_phase = self._baseline_phase_for(phase)
             explanation = self.explainers[baseline_phase].explain(sample)
@@ -477,7 +520,12 @@ class Agent:
         subjects = anomaly_subjects(
             sample, explanation, self.known_ips.get(baseline_phase or "", ())
         )
-        if self.whitelist.covers(subjects):
+        # The session whitelist keys on names an attacker can choose, so it never
+        # silences a high or critical behavior finding.
+        severe = bool(explanation.behavior_findings) and (
+            top_severity(explanation.behavior_findings).rank >= Severity.HIGH.rank
+        )
+        if not severe and self.whitelist.covers(subjects):
             stats.suppressed += 1
             self.audit.append(
                 "anomaly_suppressed",
@@ -495,7 +543,7 @@ class Agent:
             "anomaly",
             {
                 "phase": decision.phase,
-                "baseline_phase": None if matches else baseline_phase,
+                "baseline_phase": baseline_phase,
                 "score": round(explanation.score, 4),
                 "method": explanation.method,
                 "summary": explanation.summary,
@@ -505,6 +553,7 @@ class Agent:
                 "features": sample.features,
                 "subjects": subjects,
                 "intel_matches": [dataclasses.asdict(m) for m in explanation.intel_matches],
+                "behavior_findings": [dataclasses.asdict(f) for f in explanation.behavior_findings],
                 "actions": [
                     {
                         "action": a.action.value,
@@ -530,9 +579,10 @@ class Agent:
 
         action = decision.recommended_action or "log"
         authorized, operator_response = self._authorize(decision, entry["seq"])
-        if operator_response == "declined":
+        if operator_response == "declined" and not severe:
             self._offer_whitelist(subjects, entry["seq"])
 
+        target_pid, target_create_time = _kill_target(explanation.behavior_findings)
         context = ActionContext(
             anomaly_seq=entry["seq"],
             phase=decision.phase,
@@ -544,7 +594,11 @@ class Agent:
             recommended_action=action,
             contributions=tuple(dataclasses.asdict(c) for c in explanation.contributions),
             intel_matches=tuple(dataclasses.asdict(m) for m in explanation.intel_matches),
+            behavior_findings=tuple(dataclasses.asdict(f) for f in explanation.behavior_findings),
             subjects=tuple(subjects),
+            target_pid=target_pid,
+            target_create_time=target_create_time,
+            target_required=bool(explanation.behavior_findings),
         )
         execution = self._run(action, context) if authorized else None
         evidence = tuple(
@@ -563,18 +617,25 @@ class Agent:
 
     # -- circuit breaker -----------------------------------------------------------
 
-    def _process_in_cooldown(self, sample: Sample) -> Decision:
-        """Cheap path while cooling down: no ML; threat intel still checked.
+    def _process_in_cooldown(self, sample: Sample, findings: list[BehaviorFinding]) -> Decision:
+        """Cheap path while cooling down: no ML; threat intel and behavior still checked.
 
         The first threat-intel match of a cooldown is processed in full (alert,
         audit, response), so a flood of noise cannot blind the agent to a known
-        C2; later matches are only counted.
+        C2; later matches are only counted. High and critical behavior findings
+        are always processed in full: they are rare and specific, and a noisy
+        attacker must not be able to hide them behind a flood.
         """
         breaker, stats = self.breaker, self.stats
+        if findings and top_severity(findings).rank >= Severity.HIGH.rank:
+            return self._process_now(sample, findings)
+        if findings:
+            stats.behavior_hits += 1
+            breaker.behavior_suppressed += 1
         if self.intel is not None and self.intel.match(sample):
             if not breaker.intel_handled:
                 breaker.intel_handled = True
-                return self._process_now(sample)
+                return self._process_now(sample, findings)
             breaker.intel_suppressed += 1
         breaker.suppressed += 1
         stats.samples += 1
@@ -608,7 +669,7 @@ class Agent:
         note = (
             f"{COOLDOWN_MESSAGE}: more than {settings.max_anomalies} anomalies in "
             f"{settings.window_seconds:g}s; ML detection paused for "
-            f"{settings.duration_seconds:g}s (threat intel stays active)"
+            f"{settings.duration_seconds:g}s (threat intel and behavior rules stay active)"
         )
         if self.operator is not None:
             self.operator.notify(note)
@@ -711,3 +772,16 @@ class Agent:
             answer=None if answer is None else ("y" if answer else "n"),
             added=added,
         )
+
+
+def _kill_target(findings: tuple[BehaviorFinding, ...]) -> tuple[int | None, float | None]:
+    """PID and start time of the process a behavior ``kill_process`` targets.
+
+    Only the finding that decided the response (the most severe, as in
+    :meth:`PolicyEnforcer.evaluate_behavior`) is a target; if it names no
+    process with a start time, nothing is killed.
+    """
+    if not findings:
+        return None, None
+    worst = max(findings, key=lambda f: Severity(f.severity).rank)
+    return worst.pid, worst.create_time
