@@ -26,22 +26,29 @@
 
 ---
 
-> ### What's new in v1.0.0
+> ### What's new in v1.2.1
 >
-> TEMS 1.0 is the first stable release. It completes the platform with:
+> **Fixed in 1.2.1:** the STIX parser no longer crashes on a bundle without `objects`.
+> Fuzzing found the bug, and a regression test now covers it. CI passes on Linux and
+> Windows for Python 3.10, 3.11 and 3.12.
 >
-> - **MITRE ATT&CK mapping.** Every alert names its possible technique, e.g.
->   `[T1048.003] DNS tunneling`, in the console, dashboard and After-Action Report.
-> - **STIX 2.1 threat intel.** `--stix feed.json` loads industry-standard indicator
->   bundles (validity windows, revocation, ATT&CK links) next to the blocklist.
-> - **Commander's-eyes-only evidence.** Forensic bundles are encrypted with RSA-4096
->   (OAEP) and AES-256-GCM, so a captured device cannot read its own evidence.
->   `tems generate-keys` creates the key pair; `tems decrypt-evidence` decrypts.
-> - **Strict policy validation.** A Pydantic schema rejects typos such as
->   `anomaly_thresholds` immediately, with a "did you mean" hint, and lists every problem at once.
-> - **Cooldown circuit breaker.** Anomaly floods pause ML detection, so a DoS cannot
->   exhaust the CPU or flood the log. Threat intel stays on, so the pause cannot be
->   used to blind the sensor.
+> **New in the 1.2 line: TEMS protects its own code and history.**
+>
+> - **Signed plugins.** With `TEMS_PLUGIN_PUBKEY` set, TEMS loads only plugins signed
+>   with Ed25519. A plugin that is unsigned, modified or signed with another key is refused.
+>   Create keys with `tems generate-plugin-keys` and sign plugins with `tems sign-plugin`.
+> - **Anti-tamper watchdog.** `tems run --watchdog` restarts the agent if it is killed or crashes.
+> - **Forward-secure audit log.** Each entry's MAC uses a key that evolves one way,
+>   and the starting key (K0) is kept off the device. An attacker who takes over the device
+>   cannot forge or delete entries written before the takeover. Set this up with
+>   `tems init-audit-mac`; an auditor checks the log with `tems verify-log --mac-key`.
+> - **Installation integrity.** `tems sign-installation` signs a manifest of every
+>   installed file, bytecode included. With `TEMS_INTEGRITY_PUBKEY` set, `tems run`
+>   refuses to start if any file was modified, removed or added.
+> - **Security audit.** Hash-pinned lock files, fuzzing of every parser that reads
+>   untrusted input, and token login for the dashboard. See [SECURITY.md](SECURITY.md).
+>
+> Earlier changes are on the [Releases](https://github.com/toussamakram-lab/tems/releases) page.
 
 TEMS is a lightweight security agent for devices that can't count on a network:
 rugged laptops, vehicle mission computers, UxV ground stations. It is built for
