@@ -65,7 +65,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          # macOS: oldest and newest supported Python.
+          - os: macos-latest
+            python-version: "3.10"
+          - os: macos-latest
+            python-version: "3.13"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -83,6 +89,23 @@ jobs:
         run: python -m pytest --cov=tems --cov-report=term-missing
       - name: CLI smoke test
         run: tems run --synthetic --phase emcon --iterations 20 --explain zscore --no-dashboard --audit-log ci_audit.jsonl
+      - name: macOS pf and dummynet rules parse with the real tools
+        if: runner.os == 'macOS'
+        # pfctl -n only parses: nothing is loaded and the runner's network is untouched.
+        # The dummynet pipe is created and deleted without any rule sending traffic to it.
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from tems.executor import ActionExecutor
+          ex = ActionExecutor(platform="darwin", allowed_hosts=["10.0.0.5", "fd00::1"], interface="en0")
+          Path("isolate.conf").write_text(ex.pf_isolation_rules())
+          Path("throttle.conf").write_text(ex.pf_throttle_rules())
+          PY
+          sudo pfctl -n -a com.apple/tems.isolate -f isolate.conf
+          sudo pfctl -n -a com.apple/tems.throttle -f throttle.conf
+          sudo dnctl pipe 47305 config bw 256Kbit/s
+          sudo dnctl pipe 47305 show
+          sudo dnctl pipe delete 47305
 
   docs:
     name: Docs build
