@@ -6,6 +6,12 @@
 #   cmdline_contains     part of the command line, case-insensitive
 #   cmdline_regex        Python regular expression, case-insensitive (max 300 chars)
 #   user                 account name ("DOMAIN\user" also matches "user")
+#   sha256               SHA-256 of the executable: matches the tool however it is renamed
+#
+# `name` matches the process name OR the executable's file name, so renaming only the
+# displayed name does not evade a rule. A renamed copy of a tool is caught by `sha256`
+# here, or by SHA-256 lines in the blocklist / file hashes in STIX bundles (reported as
+# "Known-bad program started", critical), and by the cmdline rules below.
 #
 # severity decides the response (see `behavior:` in policy_rules.yaml):
 #   low -> log, medium/high -> alert_operator, critical -> kill_process
@@ -25,6 +31,37 @@ beaconing:
   max_jitter: 0.15          # standard deviation / mean of the intervals
   min_period_seconds: 5
   max_period_seconds: 3600
+
+# Well-known system process names and the directories their programs live in. Malware
+# often names itself svchost.exe or sshd to blend in; the same name running from
+# anywhere else is reported. Adjust the paths if Windows is not installed on C:.
+masquerade:
+  enabled: true
+  severity: high
+  expected:
+    # Windows
+    svchost: ['C:\Windows\System32\', 'C:\Windows\SysWOW64\']
+    lsass: ['C:\Windows\System32\']
+    csrss: ['C:\Windows\System32\']
+    smss: ['C:\Windows\System32\']
+    wininit: ['C:\Windows\System32\']
+    winlogon: ['C:\Windows\System32\']
+    services: ['C:\Windows\System32\']
+    spoolsv: ['C:\Windows\System32\']
+    taskhostw: ['C:\Windows\System32\']
+    lsaiso: ['C:\Windows\System32\']
+    dllhost: ['C:\Windows\System32\', 'C:\Windows\SysWOW64\']
+    conhost: ['C:\Windows\System32\']
+    rundll32: ['C:\Windows\System32\', 'C:\Windows\SysWOW64\']
+    explorer: ['C:\Windows\']
+    # Linux and macOS
+    sshd: [/usr/sbin/, /usr/bin/, /sbin/, /usr/libexec/]
+    cron: [/usr/sbin/]
+    crond: [/usr/sbin/]
+    rsyslogd: [/usr/sbin/]
+    dbus-daemon: [/usr/bin/]
+    systemd: [/usr/lib/systemd/, /lib/systemd/, /usr/bin/]
+    launchd: [/sbin/]
 
 rules:
   # -- initial access / execution ---------------------------------------------

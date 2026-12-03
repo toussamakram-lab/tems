@@ -17,8 +17,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - new listening ports (reported once, after start-up and training);
   - beaconing: regular call-home connections per process and IP, however small.
 - **Process telemetry**: the `system` collector reports processes started since the last
-  sample (name, parent, path, command line, user; sanitised and capped) and listening
-  ports.
+  sample (name, parent, path, command line, user, executable SHA-256; sanitised and
+  capped) and listening ports. A watcher thread checks for new PIDs every 50 ms
+  (`--launch-interval`), so processes that exit between two samples are still seen.
+- **Renamed tools**: rule names also match the executable's file name; `sha256` rule
+  condition; SHA-256 lines in the blocklist and `file:hashes.'SHA-256'` in STIX bundles
+  report a "Known-bad program started" (critical); masquerade check for system process
+  names (`svchost`, `lsass`, `sshd`...) running from unusual directories.
 - Policy section `behavior`: severity -> action, operator confirmation for containment,
   forensics from a chosen severity.
 - `kill_process` targets the detected process and refuses a PID that was reused.

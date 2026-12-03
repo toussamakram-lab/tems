@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime as dt
 import ipaddress
 import logging
+import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -68,6 +69,15 @@ _STIX_IP_PATHS = {
     ("network-traffic", ("src_ref", "value")),
 }
 _STIX_IP_OPERATORS = {"=", "ISSUBSET"}
+#: STIX observable path holding a file's SHA-256.
+_STIX_SHA256_PATH = ("file", ("hashes", "SHA-256"))
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def normalize_sha256(value: str) -> str | None:
+    """Lower-case hex SHA-256, or None if ``value`` is not one."""
+    value = value.strip().strip("'\"").lower()
+    return value if _SHA256.match(value) else None
 
 
 @dataclass(frozen=True)
@@ -86,6 +96,17 @@ class Indicator:
     network: Network
     note: str = ""
     line: int = 0
+    source: str = ""
+    mitre_id: str | None = None
+    mitre_name: str | None = None
+
+
+@dataclass(frozen=True)
+class FileHashIndicator:
+    """One known-bad file, by SHA-256: matches a launched program however it is named."""
+
+    sha256: str
+    note: str = ""
     source: str = ""
     mitre_id: str | None = None
     mitre_name: str | None = None
@@ -121,6 +142,7 @@ class StixLoadStats:
     expired: int = 0
     not_yet_valid: int = 0
     non_stix_pattern: int = 0
+    file_hashes: int = 0
     unsupported_observables: Counter[str] = field(default_factory=Counter)
 
     def describe(self) -> str:
@@ -134,15 +156,25 @@ class StixLoadStats:
         parts = [f"{n} {why}" for why, n in skipped.items() if n]
         if self.unsupported_observables:
             kinds = ", ".join(sorted(self.unsupported_observables))
-            parts.append(f"non-IP observables ignored: {kinds}")
+            parts.append(f"observables ignored: {kinds}")
         extra = f" ({'; '.join(parts)})" if parts else ""
-        return f"{self.loaded} IP indicators from {self.indicators} STIX indicators{extra}"
+        hashes = f" and {self.file_hashes} file hashes" if self.file_hashes else ""
+        return f"{self.loaded} IP indicators{hashes} from {self.indicators} STIX indicators{extra}"
 
 
 class ThreatIntel:
-    """An in-memory set of known-bad IP addresses and networks."""
+    """An in-memory set of known-bad IP addresses and networks, and file hashes.
 
-    def __init__(self, indicators: Iterable[Indicator] = (), source: str = "") -> None:
+    File hashes are not matched here: the behavior engine checks them against
+    the executables of launched processes (see :mod:`tems.behavior`).
+    """
+
+    def __init__(
+        self,
+        indicators: Iterable[Indicator] = (),
+        source: str = "",
+        file_hashes: Iterable[FileHashIndicator] = (),
+    ) -> None:
         """Create a threat-intel set from parsed indicators.
 
         Single addresses go into a hash index (O(1) lookup); only real networks
@@ -150,6 +182,10 @@ class ThreatIntel:
         """
         self.indicators: tuple[Indicator, ...] = tuple(indicators)
         self.source = source
+        #: Known-bad files by SHA-256 (first indicator wins).
+        self.file_hashes: dict[str, FileHashIndicator] = {}
+        for item in file_hashes:
+            self.file_hashes.setdefault(item.sha256, item)
         self._exact: dict[tuple[int, int], Indicator] = {}
         self._networks: list[Indicator] = []
         for ind in self.indicators:
@@ -162,8 +198,8 @@ class ThreatIntel:
         self.stix_stats: StixLoadStats | None = None
 
     def __len__(self) -> int:
-        """Number of indicators."""
-        return len(self.indicators)
+        """Number of indicators (addresses, networks and file hashes)."""
+        return len(self.indicators) + len(self.file_hashes)
 
     @classmethod
     def merge(cls, *intels: ThreatIntel | None) -> ThreatIntel | None:
@@ -180,6 +216,7 @@ class ThreatIntel:
         merged = cls(
             [ind for i in present for ind in i.indicators],
             source=" + ".join(i.source for i in present),
+            file_hashes=[h for i in present for h in i.file_hashes.values()],
         )
         return merged
 
@@ -197,11 +234,17 @@ class ThreatIntel:
         """
         path = Path(path)
         indicators = []
+        hashes = []
         text = read_text_limited(path, MAX_BLOCKLIST_BYTES, "blocklist")
         for lineno, raw in enumerate(text.splitlines(), start=1):
             value, _, note = raw.partition("#")
             value = value.strip()
             if not value:
+                continue
+            if (digest := normalize_sha256(value)) is not None:
+                hashes.append(
+                    FileHashIndicator(digest, clean(note.strip(), 200), f"{path.name}:{lineno}")
+                )
                 continue
             try:
                 network = ipaddress.ip_network(value, strict=False)
@@ -211,7 +254,7 @@ class ThreatIntel:
             indicators.append(
                 Indicator(network, clean(note.strip(), 200), lineno, f"{path.name}:{lineno}")
             )
-        return cls(indicators, source=str(path))
+        return cls(indicators, source=str(path), file_hashes=hashes)
 
     @classmethod
     def from_stix(cls, path: str | Path, now: dt.datetime | None = None) -> ThreatIntel:
@@ -264,6 +307,7 @@ class ThreatIntel:
 
         stats = StixLoadStats()
         indicators: list[Indicator] = []
+        hashes: list[FileHashIndicator] = []
         for obj in objects:
             if obj.type != "indicator":
                 continue
@@ -290,6 +334,20 @@ class ThreatIntel:
             seen: set[Network] = set()
             for object_type, entries in comparisons.items():
                 for obj_path, operator, raw_value in entries:
+                    if (object_type, tuple(obj_path)) == _STIX_SHA256_PATH and operator == "=":
+                        digest = normalize_sha256(str(raw_value))
+                        if digest is not None:
+                            hashes.append(
+                                FileHashIndicator(
+                                    digest,
+                                    note,
+                                    f"STIX {obj.id}",
+                                    clean_optional(technique[0], 20) if technique else None,
+                                    clean_optional(technique[1], 200) if technique else None,
+                                )
+                            )
+                            stats.file_hashes += 1
+                        continue
                     if (object_type, tuple(obj_path)) not in _STIX_IP_PATHS:
                         stats.unsupported_observables[object_type] += 1
                         continue
@@ -316,7 +374,7 @@ class ThreatIntel:
                         )
                     )
                     stats.loaded += 1
-        intel = cls(indicators, source=str(path))
+        intel = cls(indicators, source=str(path), file_hashes=hashes)
         intel.stix_stats = stats
         log.info("%s: %s", path, stats.describe())
         return intel

@@ -197,9 +197,12 @@ def _make_collector(
     ioc_rate: float = 0.0,
     pcap: Path | None = None,
     pcap_window: float = 1.0,
+    launch_interval: float | None = None,
 ) -> BaseCollector:
     kwargs: dict[str, object] = {}
-    if name == "synthetic":
+    if name == "system" and launch_interval is not None:
+        kwargs = {"launch_interval": launch_interval}
+    elif name == "synthetic":
         kwargs = {"seed": seed, "ioc_rate": ioc_rate}  # behavior_rate is set after training
     elif name == "pcap":
         if pcap is None:
@@ -283,6 +286,10 @@ def _describe_behavior(engine: BehaviorEngine | None) -> str | None:
     if engine is None:
         return None
     checks = [f"{len(engine)} rules from {engine.source}"]
+    if engine.bad_hashes:
+        checks.append(f"{len(engine.bad_hashes)} known-bad file hashes")
+    if engine.masquerade.enabled and engine.masquerade.expected:
+        checks.append("masquerading")
     if engine.new_listener.enabled:
         checks.append("new listeners")
     if engine.beaconing.enabled:
@@ -520,6 +527,16 @@ def run(
             rich_help_panel=PANEL_INTEL,
         ),
     ] = False,
+    launch_interval: Annotated[
+        float,
+        typer.Option(
+            min=0.01,
+            max=5.0,
+            help="Seconds between checks for new processes (system collector). Lower "
+            "catches shorter-lived processes: 0.05 costs about 0.7% of a core, 0.02 about 4%.",
+            rich_help_panel=PANEL_INTEL,
+        ),
+    ] = 0.05,
     behavior_rate: Annotated[
         float,
         typer.Option(
@@ -611,10 +628,14 @@ def run(
         _check_phases(enforcer, [phase])
 
     collector_name = _collector_name(collector, synthetic, pcap)
-    source = _make_collector(collector_name, seed, ioc_rate, pcap, pcap_window)
+    source = _make_collector(
+        collector_name, seed, ioc_rate, pcap, pcap_window, launch_interval=launch_interval
+    )
     factory = _detector_factory(detector, source)
     intel = _load_intel(blocklist, stix, no_intel)
     behavior = _load_behavior(behavior_rules, no_behavior)
+    if behavior is not None and intel is not None:
+        behavior.bad_hashes = intel.file_hashes  # known-bad files, however they are named
     try:
         executor = ActionExecutor(
             dry_run=not execute,
@@ -1619,7 +1640,14 @@ def check_behavior_rules(
     for rule in engine.rules:
         table.add_row(esc(rule.id), rule.severity.value, esc(rule.mitre_id or "-"), esc(rule.title))
     console.print(table)
-    nl, bc = engine.new_listener, engine.beaconing
+    nl, bc, mq = engine.new_listener, engine.beaconing, engine.masquerade
+    if mq.enabled and mq.expected:
+        console.print(
+            f"Masquerading: on, {mq.severity.value} "
+            f"({len(mq.expected)} system process names with expected locations)."
+        )
+    else:
+        console.print("Masquerading: [yellow]off[/].")
     console.print(
         f"New listeners: {'on, ' + nl.severity.value if nl.enabled else '[yellow]off[/]'}.  "
         f"Beaconing: "

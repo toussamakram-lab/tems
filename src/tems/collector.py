@@ -56,6 +56,8 @@ class ProcessEvent:
     cmdline: str = ""
     user: str | None = None
     create_time: float | None = None
+    #: SHA-256 of the executable, if it could be read: matches a tool however it is renamed.
+    sha256: str | None = None
 
 
 @dataclass(frozen=True)

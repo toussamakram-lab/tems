@@ -14,6 +14,14 @@ rule has a severity and an ATT&CK technique.
 the host's normal listeners (the first sample, plus every training sample) is
 reported: a bind shell or an implant waiting for its operator.
 
+**Renamed tools.** A rule's ``name`` also matches the file name of the
+executable (so changing only the displayed process name does not help), a
+``sha256`` condition matches the executable's content whatever it is called,
+and SHA-256 indicators from the threat intel (blocklist lines, STIX
+``file:hashes.'SHA-256'``) are reported as known-bad files. The
+**masquerade** check reports a well-known system process name (``svchost``,
+``lsass``, ``sshd``...) running from outside its usual directory.
+
 **Beaconing.** Implants call home on a timer. For every (process, remote IP)
 pair, the times at which a connection *appears* are recorded; when enough of
 them are evenly spaced (low jitter), the pair is reported as beaconing. This
@@ -30,7 +38,7 @@ import difflib
 import math
 import re
 from collections import OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -40,6 +48,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from tems.collector import Listener, ProcessEvent, Sample
 from tems.explainer import Explanation
+from tems.intel import FileHashIndicator, normalize_sha256
 from tems.sanitize import clean
 
 #: Environment variable naming the behavior rules file.
@@ -136,6 +145,18 @@ class MatchModel(_Strict):
     cmdline_contains: list[str] = Field(default_factory=list)
     cmdline_regex: str | None = None
     user: list[str] = Field(default_factory=list)
+    sha256: list[str] = Field(default_factory=list)
+
+    @field_validator("sha256")
+    @classmethod
+    def _hashes(cls, values: list[str]) -> list[str]:
+        out = []
+        for value in values:
+            digest = normalize_sha256(value)
+            if digest is None:
+                raise ValueError(f"not a SHA-256 hex digest: {value[:80]!r}")
+            out.append(digest)
+        return out
 
     @field_validator("cmdline_regex")
     @classmethod
@@ -154,7 +175,7 @@ class MatchModel(_Strict):
     def _not_empty(self) -> MatchModel:
         if not any(
             (self.name, self.parent_name, self.path_contains, self.cmdline_contains,
-             self.cmdline_regex, self.user)
+             self.cmdline_regex, self.user, self.sha256)
         ):  # fmt: skip
             raise ValueError("a rule needs at least one match condition")
         return self
@@ -186,6 +207,19 @@ class NewListenerModel(_Strict):
     severity: Severity = Severity.MEDIUM
 
 
+class MasqueradeModel(_Strict):
+    """``masquerade``: system process names that must run from their usual directories.
+
+    ``expected`` maps a process name (case-insensitive, ``.exe`` optional) to
+    the directories its executable may live in (``/`` or ``\\`` both work).
+    A process with that name whose executable is elsewhere is reported.
+    """
+
+    enabled: bool = True
+    severity: Severity = Severity.HIGH
+    expected: dict[str, list[str]] = Field(default_factory=dict)
+
+
 class BeaconingModel(_Strict):
     """``beaconing``: regular call-home connections."""
 
@@ -205,6 +239,7 @@ class RulesFileModel(_Strict):
     version: Literal[1] = 1
     new_listener: NewListenerModel = Field(default_factory=NewListenerModel)
     beaconing: BeaconingModel = Field(default_factory=BeaconingModel)
+    masquerade: MasqueradeModel = Field(default_factory=MasqueradeModel)
     rules: list[RuleModel] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -222,6 +257,7 @@ def _format_errors(exc: ValidationError, source: str) -> str:
     known = sorted(
         set(MatchModel.model_fields) | set(RuleModel.model_fields)
         | set(RulesFileModel.model_fields) | set(BeaconingModel.model_fields)
+        | set(MasqueradeModel.model_fields)
     )  # fmt: skip
     lines = []
     for error in exc.errors():
@@ -250,6 +286,17 @@ def _norm_path(path: str | None) -> str:
     return (path or "").replace("\\", "/").lower()
 
 
+def _exe_name(path: str | None) -> str:
+    """Normalised file name of an executable path (``""`` if unknown)."""
+    return _norm_name(_norm_path(path).rsplit("/", 1)[-1])
+
+
+def _norm_dir(path: str) -> str:
+    """Normalised directory prefix ending in ``/``."""
+    out = _norm_path(path)
+    return out if out.endswith("/") else out + "/"
+
+
 @dataclass(frozen=True)
 class BehaviorRule:
     """A validated, compiled rule."""
@@ -265,6 +312,7 @@ class BehaviorRule:
     cmdline_contains: tuple[str, ...]
     cmdline_regex: re.Pattern[str] | None
     users: frozenset[str]
+    hashes: frozenset[str] = frozenset()
 
     @classmethod
     def from_model(cls, model: RuleModel) -> BehaviorRule:
@@ -282,11 +330,16 @@ class BehaviorRule:
             cmdline_contains=tuple(c.lower() for c in m.cmdline_contains),
             cmdline_regex=re.compile(m.cmdline_regex, re.IGNORECASE) if m.cmdline_regex else None,
             users=frozenset(u.lower() for u in m.user),
+            hashes=frozenset(m.sha256),
         )
 
     def matches(self, event: ProcessEvent) -> bool:
         """Whether every condition of the rule holds for ``event``."""
-        if self.names and _norm_name(event.name) not in self.names:
+        if self.names and not (
+            _norm_name(event.name) in self.names or _exe_name(event.exe) in self.names
+        ):
+            return False
+        if self.hashes and (event.sha256 or "") not in self.hashes:
             return False
         if self.parents and _norm_name(event.parent_name) not in self.parents:
             return False
@@ -401,11 +454,20 @@ class BehaviorEngine:
         new_listener: NewListenerModel | None = None,
         beaconing: BeaconingModel | None = None,
         source: str = "built-in",
+        masquerade: MasqueradeModel | None = None,
+        bad_hashes: Mapping[str, FileHashIndicator] | None = None,
     ) -> None:
         """Start with no known listeners; the first sample defines them."""
         self.rules = tuple(rules)
         self.new_listener = new_listener or NewListenerModel()
         self.beaconing = beaconing or BeaconingModel()
+        self.masquerade = masquerade or MasqueradeModel()
+        self._expected_dirs = {
+            _norm_name(name): tuple(_norm_dir(d) for d in dirs)
+            for name, dirs in self.masquerade.expected.items()
+        }
+        #: Known-bad executables by SHA-256, usually from the threat intel.
+        self.bad_hashes: Mapping[str, FileHashIndicator] = dict(bad_hashes or {})
         self.source = source
         self.beacons = BeaconTracker(self.beaconing)
         self._known_listeners: set[tuple[int, str]] = set()
@@ -431,6 +493,7 @@ class BehaviorEngine:
             model.new_listener,
             model.beaconing,
             source,
+            model.masquerade,
         )
 
     @classmethod
@@ -465,11 +528,63 @@ class BehaviorEngine:
             for rule in self.rules
             if rule.matches(event)
         ]
+        for event in sample.processes_started:
+            findings += self._known_bad(event) + self._masquerading(event)
         findings += self._new_listeners(sample)
         if self.beaconing.enabled:
             findings += self.beacons.update(sample)
         findings.sort(key=lambda f: -Severity(f.severity).rank)
         return findings
+
+    def _known_bad(self, event: ProcessEvent) -> list[BehaviorFinding]:
+        indicator = self.bad_hashes.get(event.sha256 or "")
+        if indicator is None:
+            return []
+        return [
+            BehaviorFinding(
+                rule_id="known-bad-file",
+                title="Known-bad program started",
+                severity=Severity.CRITICAL.value,
+                mitre_id=indicator.mitre_id or "T1204.002",
+                mitre_name=indicator.mitre_name or "User Execution: Malicious File",
+                process=event.name,
+                pid=event.pid,
+                create_time=event.create_time,
+                parent=event.parent_name,
+                cmdline=event.cmdline,
+                detail=(
+                    f"SHA-256 {indicator.sha256[:16]}... matches {indicator.source}"
+                    + (f" ({indicator.note})" if indicator.note else "")
+                ),
+            )
+        ]
+
+    def _masquerading(self, event: ProcessEvent) -> list[BehaviorFinding]:
+        if not self.masquerade.enabled or not event.exe:
+            return []
+        allowed = self._expected_dirs.get(_norm_name(event.name))
+        if allowed is None:
+            allowed = self._expected_dirs.get(_exe_name(event.exe))
+        if allowed is None:
+            return []
+        exe = _norm_path(event.exe)
+        if any(exe.startswith(d) for d in allowed):
+            return []
+        return [
+            BehaviorFinding(
+                rule_id="masquerading",
+                title="System process name running from an unusual place",
+                severity=self.masquerade.severity.value,
+                mitre_id="T1036.005",
+                mitre_name="Masquerading: Match Legitimate Name or Location",
+                process=event.name,
+                pid=event.pid,
+                create_time=event.create_time,
+                parent=event.parent_name,
+                cmdline=event.cmdline,
+                detail=f"runs from {clean(event.exe, 200)}",
+            )
+        ]
 
     def _new_listeners(self, sample: Sample) -> list[BehaviorFinding]:
         keys = self._listener_keys(sample.listeners)

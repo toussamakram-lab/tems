@@ -270,9 +270,28 @@ rules:
       # also: path_contains, cmdline_contains, cmdline_regex (max 300 chars), user
 ```
 
-Process names and command lines are attacker-controlled: an attacker who renames a tool
-evades a name-only rule. Prefer rules on parent/child relationships and command-line
-patterns, and keep the ML model on as a second line.
+**Renamed tools.** Process names are attacker-controlled, so TEMS does not rely on them
+alone:
+
+- a rule's `name` also matches the executable's **file name**, so changing only the
+  displayed name (Linux `comm`, for example) does not evade it;
+- every launch carries the **SHA-256** of its executable. Put known-bad hashes in the
+  blocklist (one per line, like IPs) or in a STIX bundle (`file:hashes.'SHA-256'`): a
+  match is reported as **Known-bad program started** (critical), whatever the file is
+  called. Rules can also match `sha256: [...]`;
+- **masquerading**: `svchost`, `lsass`, `sshd`, `launchd` and other system names running
+  from outside their usual directories are reported (`masquerade:` in the rules file).
+
+**Short-lived processes.** Launches are found by a watcher thread that lists the PIDs
+every 50 ms (`--launch-interval`), independently of `--interval`, and reads each new
+process's details at once. A one-shot command that exits between two samples is still
+reported. Measured on a Windows laptop with 240 processes: 50 ms costs about 0.7% of one
+core and caught every process that lived 80 ms or more; `--launch-interval 0.02` costs
+about 4% and also caught 50 ms processes.
+
+What remains: a renamed tool with an unknown hash and no tell-tale command line, and a
+process that exits within a few tens of milliseconds, can still be missed. Keep the ML model and
+threat intel on, and pair TEMS with OS-level auditing where the platform offers it.
 
 ## Whitelisting false positives
 
@@ -508,7 +527,7 @@ tems run --phase emcon --stix feed.json --no-intel             # --no-intel disa
 ```
 
 ```text
-STIX demo_stix.json: 1 IP indicators from 2 STIX indicators (non-IP observables ignored: domain-name)
+STIX demo_stix.json: 1 IP indicators from 2 STIX indicators (observables ignored: domain-name)
 ```
 
 - **Indicators used:** `indicator` objects with `pattern_type: "stix"` whose pattern
@@ -883,6 +902,7 @@ Common `run` options:
 | `--no-intel` | off | Disable all threat-intel matching |
 | `--behavior-rules FILE` | `config/behavior_rules.yaml` if present | Process-launch rules (env `TEMS_BEHAVIOR_RULES`) |
 | `--no-behavior` | off | Disable behavior detection (rules, new listeners, beaconing) |
+| `--launch-interval S` | 0.05 | Seconds between checks for new processes (lower catches shorter ones) |
 | `--behavior-rate R` | 0 | Synthetic only: share of samples with a malicious process launch, plus a beacon |
 | `--watchdog` | off | Supervise the agent and restart it if it is killed |
 | `--ioc-rate R` | 0.25 | Synthetic only: share of attacks that contact a blocklisted IP |

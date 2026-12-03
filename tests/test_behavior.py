@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import io
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,7 +31,8 @@ from tems.cli import app
 from tems.collector import Endpoint, Listener, ProcessEvent, Sample
 from tems.dashboard import create_app
 from tems.executor import ActionContext, ActionExecutor
-from tems.intel import anomaly_subjects
+from tems.intel import ThreatIntel, anomaly_subjects
+from tems.launches import MAX_BUFFERED, FileHasher, LaunchWatcher
 from tems.logger import AuditLog
 from tems.plugins.builtin import SyntheticCollector, SystemCollector
 from tems.policy_enforcer import Action, PolicyEnforcer, PolicyError
@@ -495,6 +498,9 @@ class FakeProcess:
         self._d = {"name": name, "cmdline": list(cmdline), "exe": exe, "user": user, "ppid": ppid}
         self.fail = fail or {}
 
+    def create_time(self):
+        return self.info["create_time"]
+
     def oneshot(self):
         import contextlib
 
@@ -522,15 +528,14 @@ class FakeProcess:
 
 
 def fake_psutil(table):
-    by_pid = {p.pid: p for p in table}
-
     def process(pid):
-        if pid not in by_pid:
-            raise psutil.NoSuchProcess(pid)
-        return by_pid[pid]
+        for p in list(table):
+            if p.pid == pid:
+                return p
+        raise psutil.NoSuchProcess(pid)
 
     return SimpleNamespace(
-        process_iter=lambda attrs=None: list(table),
+        pids=lambda: [p.pid for p in list(table)],
         Process=process,
         AccessDenied=psutil.AccessDenied,
         NoSuchProcess=psutil.NoSuchProcess,
@@ -539,29 +544,153 @@ def fake_psutil(table):
     )
 
 
-def test_system_collector_reports_new_processes_once():
-    collector = SystemCollector(track_processes=False)
-    init = FakeProcess(1, 1.0, "init")
-    table = [init]
-    collector._psutil = fake_psutil(table)
-    collector._known = set()
-    collector._names = {}  # forget names cached from the real host (PID 1 is launchd on macOS)
-    assert collector._new_processes() == ()  # first look: already running, not launches
+def test_launch_watcher_reports_new_processes_once(tmp_path):
+    table = [FakeProcess(1, 1.0, "init")]
+    watcher = LaunchWatcher(fake_psutil(table), interval=0)
+    assert watcher.drain(64) == ()  # already running at start-up: not launches
 
-    evil = FakeProcess(50, 2.0, "sh", ["sh", "-c", "id\x1b[2J"], "/bin/sh", ppid=1)
+    exe = tmp_path / "sh"
+    exe.write_bytes(b"program bytes")
+    evil = FakeProcess(50, 2.0, "sh", ["sh", "-c", "id\x1b[2J"], str(exe), ppid=1)
     denied = FakeProcess(51, 2.0, "secret", fail={"cmdline": psutil.AccessDenied(51)})
     gone = FakeProcess(52, 2.0, "gone", fail={"name": psutil.NoSuchProcess(52)})
     table += [evil, denied, gone]
-    events = {e.pid: e for e in collector._new_processes()}
+    events = {e.pid: e for e in watcher.drain(64)}
     assert set(events) == {50, 51}
-    assert events[50].parent_name == "init" and events[50].exe == "/bin/sh"
+    assert events[50].parent_name == "init" and events[50].exe == str(exe)
+    assert events[50].sha256 == hashlib.sha256(b"program bytes").hexdigest()
     assert "\x1b" not in events[50].cmdline and events[50].cmdline.startswith("sh -c id")
-    assert events[51].cmdline == "" and events[51].name == "secret"
-    assert collector._new_processes() == ()  # nothing new
+    assert events[51].cmdline == "" and events[51].name == "secret" and events[51].sha256 is None
+    assert watcher.drain(64) == ()  # nothing new
 
     table.remove(evil)
-    table.append(FakeProcess(50, 3.0, "python"))  # PID reused: a new process
-    assert [e.name for e in collector._new_processes()] == ["python"]
+    assert watcher.drain(64) == ()
+    table.append(FakeProcess(50, 3.0, "python"))  # PID reused after it exited: a new process
+    assert [e.name for e in watcher.drain(64)] == ["python"]
+    assert watcher.missed == 1  # "gone" exited before it could be read
+
+
+def test_launch_watcher_catches_processes_that_exit_between_samples():
+    table = [FakeProcess(1, 1.0, "init")]
+    watcher = LaunchWatcher(fake_psutil(table), interval=0.01).start()
+    try:
+        flash = FakeProcess(77, 5.0, "vssadmin.exe", ["vssadmin", "delete", "shadows"])
+        table.append(flash)
+        deadline = time.monotonic() + 5
+        while not watcher._buffer and time.monotonic() < deadline:
+            time.sleep(0.01)
+        table.remove(flash)  # exited long before the next telemetry sample
+        events = watcher.drain(64)
+    finally:
+        watcher.stop()
+    assert [(e.pid, e.cmdline) for e in events] == [(77, "vssadmin delete shadows")]
+
+
+def test_launch_buffer_is_bounded_and_drained_in_order():
+    table = [FakeProcess(1, 1.0, "init")]
+    watcher = LaunchWatcher(fake_psutil(table), interval=0)
+    table += [FakeProcess(100 + i, 2.0, f"p{i}") for i in range(MAX_BUFFERED + 5)]
+    watcher.poll()
+    assert watcher.dropped == 5
+    first = watcher.drain(3)
+    assert [e.name for e in first] == ["p5", "p6", "p7"]  # oldest kept, in order
+    assert len(watcher._buffer) == MAX_BUFFERED - 3  # the rest waits for the next sample
+
+
+def test_file_hasher_reads_only_small_regular_files(tmp_path):
+    hasher = FileHasher(max_bytes=10)
+    small = tmp_path / "a.bin"
+    small.write_bytes(b"abc")
+    assert hasher.sha256(str(small)) == hashlib.sha256(b"abc").hexdigest()
+    big = tmp_path / "b.bin"
+    big.write_bytes(b"x" * 11)
+    assert hasher.sha256(str(big)) is None
+    assert hasher.sha256(str(tmp_path)) is None  # a directory
+    assert hasher.sha256(str(tmp_path / "missing")) is None
+    assert hasher.sha256(None) is None
+    small.write_bytes(b"abcd")  # changed file: new size, new hash
+    assert hasher.sha256(str(small)) == hashlib.sha256(b"abcd").hexdigest()
+
+
+def test_system_collector_stops_its_watcher():
+    collector = SystemCollector(track_processes=False, launch_interval=0.05)
+    assert collector.launches is not None and collector.launches._thread is not None
+    collector.close()
+    assert collector.launches._thread is None
+    with pytest.raises(ValueError, match="launch_interval"):
+        SystemCollector(launch_interval=-1)
+
+
+# -- renamed tools ---------------------------------------------------------------------------
+
+
+def test_masquerading_system_names_are_reported(engine):
+    eng = BehaviorEngine.from_file(RULES_PATH)
+    eng.evaluate(sample(0))
+
+    def ids(**kw):
+        found = eng.evaluate(sample(1, processes_started=(launch(**kw),)))
+        return [f.rule_id for f in found]
+
+    assert ids(name="svchost.exe", exe="C:\\WINDOWS\\system32\\svchost.exe") == []
+    assert ids(name="svchost.exe", exe="C:\\Users\\Public\\svchost.exe") == ["masquerading"]
+    assert ids(name="sshd", exe="/opt/.x/sshd") == ["masquerading"]
+    assert ids(name="sshd", exe="/usr/sbin/sshd") == []
+    assert ids(name="lsass.exe") == []  # path unreadable: no guess
+    # The displayed name is changed but the program file is still called lsass.exe.
+    assert ids(name="notlsass", exe="C:\\Temp\\lsass.exe") == ["masquerading"]
+
+
+def test_rule_names_also_match_the_executable_file_name(engine):
+    # Linux lets a process rename itself (comm); the file name still gives it away.
+    assert "network-scanner" in rule_ids(engine, launch("kworker", exe="/usr/bin/nmap"))
+
+
+def test_sha256_rule_matches_however_the_file_is_named():
+    digest = "ab" * 32
+    eng = BehaviorEngine.from_dict(rules_doc(match={"sha256": [digest.upper()]}))
+    assert rule_ids(eng, launch("innocent.exe", sha256=digest)) == ["r"]
+    assert rule_ids(eng, launch("innocent.exe", sha256="cd" * 32)) == []
+    assert rule_ids(eng, launch("innocent.exe")) == []
+    with pytest.raises(BehaviorError, match="not a SHA-256"):
+        BehaviorEngine.from_dict(rules_doc(match={"sha256": ["1234"]}))
+
+
+def test_known_bad_hashes_from_threat_intel(tmp_path):
+    digest = hashlib.sha256(b"implant").hexdigest()
+    blocklist = tmp_path / "blocklist.txt"
+    blocklist.write_text(f"203.0.113.9  # c2\n{digest.upper()}  # implant v2\nnot-a-hash\n")
+    intel = ThreatIntel.from_file(blocklist)
+    assert len(intel) == 2 and digest in intel.file_hashes
+    eng = BehaviorEngine(bad_hashes=intel.file_hashes)
+    found = eng.evaluate(sample(1, processes_started=(launch("calc.exe", sha256=digest, pid=5),)))
+    assert [(f.rule_id, f.severity, f.pid) for f in found] == [("known-bad-file", "critical", 5)]
+    assert "blocklist.txt:2 (implant v2)" in found[0].detail
+
+
+def test_stix_file_hashes_are_loaded(tmp_path):
+    import json
+
+    digest = "12" * 32
+    bundle = {
+        "type": "bundle", "id": "bundle--5d0092c5-5f74-4287-9642-33f4c354e56d",
+        "objects": [{
+            "type": "indicator", "spec_version": "2.1",
+            "id": "indicator--8e2e2d2b-17d4-4cbf-938f-98ee46b3cd3f",
+            "created": "2026-01-01T00:00:00.000Z", "modified": "2026-01-01T00:00:00.000Z",
+            "name": "Dropper", "pattern_type": "stix", "valid_from": "2026-01-01T00:00:00Z",
+            "pattern": f"[file:hashes.'SHA-256' = '{digest}'] "
+                       "OR [ipv4-addr:value = '198.51.100.1']",
+        }],
+    }  # fmt: skip
+    path = tmp_path / "feed.json"
+    path.write_text(json.dumps(bundle))
+    intel = ThreatIntel.from_stix(path)
+    assert intel.file_hashes[digest].note == "Dropper"
+    assert intel.stix_stats is not None
+    assert "1 IP indicators and 1 file hashes" in intel.stix_stats.describe()
+    merged = ThreatIntel.merge(intel, ThreatIntel.from_file(RULES_PATH.parent / "blocklist.txt"))
+    assert merged is not None and digest in merged.file_hashes
 
 
 # -- UI, dashboard, report, CLI -----------------------------------------------------------
@@ -626,7 +755,9 @@ def test_cli_run_with_behavior_demo(policy_path, tmp_path, executor_cls):
     ])  # fmt: skip
     assert result.exit_code == 0, result.output
     assert "BEHAVIOR DETECTED" in result.output
-    assert "19 rules from behavior_rules.yaml, new listeners, beaconing" in result.output
+    assert (
+        "19 rules from behavior_rules.yaml, masquerading, new listeners, beaconing" in result.output
+    )
     log = AuditLog.reader(audit)
     started = next(e for e in log.entries() if e["event"] == "run_started")
     assert started["payload"]["behavior_rules"] == 19
@@ -681,6 +812,43 @@ def test_whitelist_never_silences_severe_behavior(behavior_agent):
     assert agent.step().suppressed  # whitelisted name: the medium scanner finding is silenced
     critical = agent.step()
     assert not critical.suppressed and critical.recommended_action == "kill_process"
+
+
+def test_watchdog_replays_behavior_options(policy_path, tmp_path, monkeypatch):
+    import tems.cli as cli_module
+
+    captured = {}
+
+    class RecordingWatchdog:
+        def __init__(self, child_args, audit):
+            captured["args"] = child_args
+
+        def run(self):
+            return 0
+
+    monkeypatch.setattr(cli_module, "Watchdog", RecordingWatchdog)
+    result = runner.invoke(app, [
+        "run", "--config", str(policy_path), "--synthetic", "--no-dashboard", "--watchdog",
+        "--audit-log", str(tmp_path / "a.jsonl"), "--behavior-rules", str(RULES_PATH),
+        "--launch-interval", "0.02", "--behavior-rate", "0.1", "--no-behavior",
+    ])  # fmt: skip
+    assert result.exit_code == 0, result.output
+    args = captured["args"]
+    for expected in (["--behavior-rules", str(RULES_PATH)], ["--launch-interval", "0.02"],
+                     ["--behavior-rate", "0.1"]):  # fmt: skip
+        assert any(args[i : i + 2] == expected for i in range(len(args))), args
+    assert "--no-behavior" in args
+
+
+def test_launch_interval_reaches_the_system_collector(monkeypatch):
+    import tems.cli as cli_module
+
+    made = {}
+    monkeypatch.setattr(
+        cli_module.registry, "create_collector", lambda name, **kw: made.update(name=name, **kw)
+    )
+    cli_module._make_collector("system", 0, launch_interval=0.02)
+    assert made == {"name": "system", "launch_interval": 0.02}
 
 
 @pytest.fixture
