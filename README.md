@@ -48,7 +48,7 @@
 > - **Security audit.** Hash-pinned lock files, fuzzing of every parser that reads
 >   untrusted input, and token login for the dashboard. See [SECURITY.md](SECURITY.md).
 >
-> Earlier changes are on the [Releases](https://github.com/toussamakram-lab/tems/releases) page.
+> Full history: [CHANGELOG.md](CHANGELOG.md) and the [Releases](https://github.com/toussamakram-lab/tems/releases) page.
 
 TEMS is a lightweight security agent for devices that can't count on a network:
 rugged laptops, vehicle mission computers, UxV ground stations. It is built for
