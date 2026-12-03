@@ -1,5 +1,6 @@
 """CLI tests via Typer's runner. The executor class is replaced with a mock."""
 
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,6 +13,17 @@ from tems.executor import ExecutionResult
 from tems.logger import AuditLog
 
 runner = CliRunner(env={"COLUMNS": "200", "NO_COLOR": "1"})
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def plain(text: str) -> str:
+    """``text`` without ANSI styles.
+
+    Typer forces Rich terminal output when ``GITHUB_ACTIONS``/``FORCE_COLOR`` is set,
+    and ``NO_COLOR`` removes colours but not bold, so CI help text carries escape codes.
+    """
+    return _ANSI.sub("", text)
 
 
 @pytest.fixture
@@ -35,7 +47,7 @@ def test_help_lists_commands():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     for command in ("run", "train", "sync", "restore", "verify-log", "validate-config", "plugins"):
-        assert command in result.output
+        assert command in plain(result.output)
 
 
 def test_run_help_shows_new_options():
@@ -43,13 +55,14 @@ def test_run_help_shows_new_options():
     assert result.exit_code == 0
     for option in ("--execute", "--interactive", "--blocklist", "--no-intel", "--model-dir",
                    "--retrain", "--ioc-rate", "whitelist"):  # fmt: skip
-        assert option in result.output
+        assert option in plain(result.output)
 
 
 def test_sync_help_documents_exit_codes():
     result = runner.invoke(app, ["sync", "--help"])
     assert result.exit_code == 0
-    assert "--transport" in result.output and "75" in result.output
+    output = plain(result.output)
+    assert "--transport" in output and "75" in output
 
 
 def test_version():
