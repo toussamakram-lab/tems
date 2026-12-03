@@ -244,11 +244,9 @@ class ThreatIntel:
             raise ValueError(f"{path} is not a STIX 2.1 bundle or object")
         # Found by fuzzing: custom objects inside a bundle are plain dicts, not
         # STIX objects; they carry no indicators TEMS can use, so skip them.
-        objects = [
-            obj
-            for obj in (list(parsed.objects) if parsed.type == "bundle" else [parsed])
-            if not isinstance(obj, dict)
-        ]
+        # A bundle may also omit "objects" entirely (valid STIX, no attribute).
+        members = list(getattr(parsed, "objects", ())) if parsed.type == "bundle" else [parsed]
+        objects = [obj for obj in members if not isinstance(obj, dict)]
 
         techniques = {
             obj.id: ref

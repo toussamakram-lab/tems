@@ -1119,3 +1119,11 @@ def test_stix_custom_objects_do_not_crash(tmp_path):
     path.write_text(json.dumps({"type": "x-custom", "id": "x-custom--1"}), encoding="utf-8")
     with pytest.raises(ValueError, match=r"not a STIX 2\.1"):
         ThreatIntel.from_stix(path)
+
+
+def test_stix_bundle_without_objects_does_not_crash(tmp_path):
+    # Found by deep fuzzing: a bundle with no "objects" key raised AttributeError.
+    path = tmp_path / "empty.json"
+    bundle = {"type": "bundle", "id": "bundle--00000000-0000-4000-8000-000000000000"}
+    path.write_text(json.dumps(bundle), encoding="utf-8")
+    assert len(ThreatIntel.from_stix(path)) == 0
