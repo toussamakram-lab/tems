@@ -343,7 +343,7 @@ Plugins can also ship as pip packages through the `tems.plugins` entry point. Se
 make setup   # venv + dependencies
 make test    # pytest
 make lint    # ruff
-make docs    # mkdocs build
+make docs    # zensical build --strict
 ```
 
 CI runs ruff and pytest on Ubuntu and Windows with Python 3.10, 3.11 and 3.12, builds the

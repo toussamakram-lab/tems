@@ -75,11 +75,11 @@ dashboard:
 
 docs:
 	$(PY) -m pip install -q -r docs/requirements.txt
-	$(PY) -m mkdocs build --strict
+	$(PY) -m zensical build --strict --clean
 
 docs-serve:
 	$(PY) -m pip install -q -r docs/requirements.txt
-	$(PY) -m mkdocs serve
+	$(PY) -m zensical serve
 
 docker:
 	docker build -t $(IMAGE) .

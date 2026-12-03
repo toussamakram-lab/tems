@@ -42,7 +42,7 @@ ruff check src tests examples deploy && ruff format --check src tests examples d
 bandit -c pyproject.toml -r src/tems && mypy && pip-audit -r requirements-dev.lock
 ```
 
-Docs preview: `make docs-serve` (or `pip install -r docs/requirements.txt && mkdocs serve`).
+Docs preview: `make docs-serve` (or `pip install -r docs/requirements.txt && zensical serve`).
 `make docs` builds with `--strict`, as CI does.
 
 ### Changing dependencies
