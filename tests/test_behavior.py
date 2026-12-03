@@ -545,6 +545,7 @@ def test_system_collector_reports_new_processes_once():
     table = [init]
     collector._psutil = fake_psutil(table)
     collector._known = set()
+    collector._names = {}  # forget names cached from the real host (PID 1 is launchd on macOS)
     assert collector._new_processes() == ()  # first look: already running, not launches
 
     evil = FakeProcess(50, 2.0, "sh", ["sh", "-c", "id\x1b[2J"], "/bin/sh", ppid=1)
