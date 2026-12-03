@@ -39,10 +39,10 @@ setup:
 	$(PY) -m pip install --require-hashes -r requirements-dev.lock
 	$(PY) -m pip install --no-deps -e .
 
-lock:  ## regenerate the hash-pinned lock files after editing requirements*.txt
+lock:  ## regenerate the hash-pinned lock files (latest releases, as CI's freshness check expects)
 	$(PY) -m pip install -q "uv>=0.4"
-	$(VENV_BIN)/uv pip compile requirements.txt --universal --generate-hashes --python-version 3.10 -o requirements.lock
-	$(VENV_BIN)/uv pip compile requirements.txt requirements-dev.txt --universal --generate-hashes --python-version 3.10 -o requirements-dev.lock
+	$(VENV_BIN)/uv pip compile requirements.txt --universal --generate-hashes --python-version 3.10 --upgrade -o requirements.lock
+	$(VENV_BIN)/uv pip compile requirements.txt requirements-dev.txt --universal --generate-hashes --python-version 3.10 --upgrade -o requirements-dev.lock
 
 test:
 	$(PY) -m pytest -q
