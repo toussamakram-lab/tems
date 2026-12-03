@@ -50,6 +50,7 @@ class RadioCollector(BaseCollector):
 | `realtime` | no (default `True`) | `False` for replay/synthetic sources: the agent does not wait between samples |
 | `on_phase_change(phase)` | no | Called when the mission phase changes, e.g. to switch data source or profile |
 | `close()` | no | Clean up when the agent stops |
+| `__init__(**kwargs)` | no | Constructor arguments passed by `registry.create_collector(name, **kwargs)` |
 
 A `Sample` can also carry context that the detector never sees but TEMS uses:
 
@@ -60,7 +61,6 @@ A `Sample` can also carry context that the detector never sees but TEMS uses:
 
 Fill them in if your source knows them; threat intel and whitelisting then work with your
 collector too.
-| `__init__(**kwargs)` | no | Constructor arguments passed by `registry.create_collector(name, **kwargs)` |
 
 !!! tip "Rates, not totals"
     Report counters as deltas per interval (as the built-in `system` collector does).
@@ -78,6 +78,18 @@ FEATURE_LABELS.update({
     "tx_seconds": "radio transmit time",
     "rx_bytes": "radio data received",
 })
+```
+
+and map them to a *possible* MITRE ATT&CK technique, shown in the console panel, the
+dashboard and the After-Action Report:
+
+```python
+from tems.mitre import Technique, register_technique
+
+register_technique(
+    "tx_bursts",
+    Technique("T1011", "Exfiltration Over Other Network Medium", "radio exfiltration"),
+)
 ```
 
 Policy rules can then target your features:
@@ -208,7 +220,7 @@ On fielded devices, require every plugin to be signed by whoever approves plugin
 # Once, on the approver's (offline) machine
 tems generate-plugin-keys --out-dir keys/
 #   -> keys/plugin_signing_private.pem (keep offline)
-#   -> prints TEMS_PLUGIN_PUBKEY=<base64 public key>
+#   -> keys/plugin_signing_public.txt, and prints TEMS_PLUGIN_PUBKEY=<base64 public key>
 
 # For each approved plugin version
 tems sign-plugin plugins/radio_collector.py --key keys/plugin_signing_private.pem
