@@ -16,9 +16,9 @@
     cd tems
     python -m venv .venv
     source .venv/bin/activate          # Windows: .venv\Scripts\activate
-    pip install -r requirements.txt
-    pip install -e .
-    tems --version
+    pip install --require-hashes -r requirements.lock   # hash-pinned dependencies
+    pip install --no-deps -e .
+    tems --version                                       # tems 1.2.1
     ```
 
 === "With make"
@@ -345,7 +345,7 @@ minutes learning, then install the service. Responses stay **dry run** until you
     # 1. Install TEMS under /opt/tems with its own virtual environment
     sudo git clone https://github.com/toussamakram-lab/tems.git /opt/tems
     sudo python3 -m venv /opt/tems/.venv
-    sudo /opt/tems/.venv/bin/pip install -r /opt/tems/requirements.txt
+    sudo /opt/tems/.venv/bin/pip install --require-hashes -r /opt/tems/requirements.lock
     sudo /opt/tems/.venv/bin/pip install --no-deps /opt/tems
 
     # 2. Configuration (root-only)
@@ -383,7 +383,7 @@ minutes learning, then install the service. Responses stay **dry run** until you
 === "Windows (service)"
 
     From an **elevated** PowerShell in the repository, after `make setup` (or creating
-    `.venv` and installing the requirements, which include pywin32):
+    `.venv` and installing `requirements.lock`, which includes pywin32):
 
     ```powershell
     .\.venv\Scripts\tems.exe train --phase transit --model-dir C:\ProgramData\TEMS\models
@@ -459,7 +459,8 @@ STIX demo_stix.json: 1 IP indicators from 2 STIX indicators (non-IP observables 
 - **Technique:** the indicator's own `external_references` (`source_name: mitre-attack`),
   or an `indicates` relationship to an `attack-pattern`.
 - **Validation:** the bundle is checked with the official `stix2` library. An invalid
-  bundle stops `tems run` with an error.
+  bundle stops `tems run` with a one-line error. A valid bundle with no `objects` loads
+  as an empty feed (before 1.2.1 it crashed the agent at startup).
 
 `config/demo_stix.json` contains an example C2 relay, `198.51.100.42`, linked to
 T1071.001 (Web Protocols), plus a domain indicator to show how skipped indicators are reported.
@@ -769,7 +770,8 @@ checks as CI: `bandit`, `mypy --strict` and `pip-audit`.
 ## Verify the audit log
 
 ```bash
-tems verify-log tems_audit.jsonl     # exit code 0 = intact, 1 = tampered or corrupted
+tems verify-log tems_audit.jsonl                     # exit code 0 = intact, 1 = tampered or corrupted
+tems verify-log tems_audit.jsonl --mac-key k0.hex    # also checks the forward-secure MACs
 ```
 
 ## CLI reference
@@ -788,7 +790,7 @@ tems init-audit-mac   Provision forward-secure MACs for the audit log
 tems sign-installation / verify-installation   Sign / check TEMS's own files
 tems decrypt-evidence Decrypt Commander's-eyes-only evidence
 tems restore          Remove TEMS network isolation and throttling
-tems verify-log       Check an audit log's hash chain
+tems verify-log       Check an audit log's hash chain (and MACs with --mac-key)
 tems validate-config  Validate a policy file and show its phases and thresholds
 tems plugins          List collector and detector plugins
 ```
@@ -809,6 +811,7 @@ Common `run` options:
 | `--blocklist FILE` | `config/blocklist.txt` if present | IOC blocklist (env `TEMS_BLOCKLIST`) |
 | `--stix FILE` | – | STIX 2.1 bundle of indicators (repeatable; env `TEMS_STIX`) |
 | `--no-intel` | off | Disable all threat-intel matching |
+| `--watchdog` | off | Supervise the agent and restart it if it is killed |
 | `--ioc-rate R` | 0.25 | Synthetic only: share of attacks that contact a blocklisted IP |
 | `--iterations N` | 0 (forever) | Samples to monitor |
 | `--interval S` | 1.0 | Seconds between samples (real-time collectors) |
