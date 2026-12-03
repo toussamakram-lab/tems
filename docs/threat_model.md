@@ -4,6 +4,8 @@ This document states what TEMS protects, against whom, how, and where its protec
 **ends**. Security is a property of a whole system: TEMS is one layer of defence in
 depth, not a guarantee that a device cannot be compromised.
 
+This version describes **TEMS 1.2.1**. Section 9 lists what changed between releases.
+
 Every mitigation below is backed by code and, where it can be automated, by tests
 (`tests/test_hardening.py`, `tests/test_fuzz.py`). CI also runs `bandit`,
 `mypy --strict`, `pip-audit`, and a check that dependency lock files are current.
@@ -110,6 +112,7 @@ physical security of the device. TEMS assumes these are protected by other means
 | Threat | Mitigation | Evidence |
 |---|---|---|
 | Huge or deeply nested input exhausts memory or CPU (T4) | Size caps, depth limits, regular-file-only reads, no YAML aliases; indexed blocklist lookups | `test_yaml_billion_laughs_is_rejected`, `test_deeply_nested_json_is_rejected`, fuzz suite |
+| Malformed STIX bundle stops the agent at start-up (T4) | A bundle without `objects` loads as an empty feed (fixed in 1.2.1); custom objects TEMS cannot use are skipped; other invalid bundles are a clean load error | `test_stix_bundle_without_objects_does_not_crash`, `test_stix_arbitrary_json_never_crashes` |
 | Malformed PCAP crashes the agent (T4) | Header checks; corrupted records end the replay; bad packets skipped | `test_corrupted_pcap_body_ends_cleanly`, `test_pcap_reader_never_crashes` |
 | Anomaly flood exhausts CPU or the log (T1/T2) | Cooldown circuit breaker; ML paused, threat intel stays on | `tests/test_cooldown.py` |
 | Agent killed (T2 with rights, T5) | Watchdog restarts it; crash-loop limit | `test_watchdog_restarts_a_killed_agent` |
@@ -151,10 +154,19 @@ physical security of the device. TEMS assumes these are protected by other means
 | Check | Where |
 |---|---|
 | Unit, integration and attack tests | `pytest` (CI on Linux and Windows, Python 3.10–3.12) |
-| Property-based fuzzing of every parser | `tests/test_fuzz.py` (`HYPOTHESIS_PROFILE=deep` for long runs) |
+| Property-based fuzzing of every parser | `tests/test_fuzz.py` (`HYPOTHESIS_PROFILE=deep` for long runs; a deep run found the 1.2.1 STIX bug) |
 | Static security analysis | `bandit -c pyproject.toml -r src/tems` (all severities) |
 | Type safety | `mypy --strict` |
 | Known-vulnerable dependencies | `pip-audit -r requirements-dev.lock` |
 | Dependency integrity | `pip install --require-hashes -r requirements*.lock`; CI checks the locks are current |
 | Installation integrity | `tems verify-installation` |
 | Audit-log authenticity | `tems verify-log --mac-key K0` |
+
+## 9. Revision history
+
+| TEMS version | Changes to this threat model |
+|---|---|
+| 1.2.1 | Denial of service: a STIX bundle without `objects` raised an unhandled `AttributeError` and stopped `tems run --stix` at start-up (T4). Fixed, with a regression test. No other threat, mitigation or residual risk changed. |
+| 1.2.0 | First version. Covers plugin signing, the watchdog, the forward-secure audit log, installation integrity and the security audit. |
+
+Full release notes are in the [changelog](https://github.com/toussamakram-lab/tems/blob/main/CHANGELOG.md).
