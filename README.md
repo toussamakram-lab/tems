@@ -26,7 +26,22 @@
 
 ---
 
-> ### What's new in v1.3.0
+> ### What's new in v1.4.0: behavior detection
+>
+> - **Process-launch rules.** 19 default rules (`config/behavior_rules.yaml`), each with a
+>   severity and an ATT&CK technique: encoded PowerShell, download cradles, credential
+>   dumping, shells started by servers, disabled defenses, persistence, reverse shells...
+> - **Network behavior.** New listening ports and beaconing (regular call-home
+>   connections, however small) are reported.
+> - **Renamed and masquerading tools.** Executables are hashed (SHA-256) and matched
+>   against your blocklist and STIX feeds; `svchost`, `lsass`, `sshd` and other system
+>   names running from the wrong folder are flagged.
+> - **Short-lived processes.** A watcher checks for new processes every 50 ms, so a
+>   one-shot command is caught even if it exits between two samples.
+> - **Safer response.** `kill_process` targets the detected process and refuses a reused
+>   PID. The policy's `behavior` section maps severity to action, with operator confirmation.
+>
+> **In 1.3.0:**
 >
 > - **Works fully offline.** The Commander's Dashboard no longer loads anything from the
 >   internet, and its Content-Security-Policy allows only its own style and script.

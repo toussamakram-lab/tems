@@ -7,6 +7,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-03
+
+TEMS now detects attacks by what processes do, not only by statistical anomalies: rules on
+process launches, new listening ports, beaconing, renamed and masquerading tools, and
+known-bad file hashes. Verified on a live Windows host with no false positives.
+
 ### Added
 
 - **Behavior detection** (`tems.behavior`), run on every sample before the ML model:
@@ -128,7 +134,8 @@ TEMS now protects its own code and history.
 
 Releases before 1.2.0 (1.0.x and 1.1.x) are no longer supported; see [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/toussamakram-lab/tems/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/toussamakram-lab/tems/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/toussamakram-lab/tems/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/toussamakram-lab/tems/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/toussamakram-lab/tems/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/toussamakram-lab/tems/releases/tag/v1.2.0

@@ -20,7 +20,7 @@
     source .venv/bin/activate          # Windows: .venv\Scripts\activate
     pip install --require-hashes -r requirements.lock   # hash-pinned dependencies
     pip install --no-deps -e .
-    tems --version                                       # tems 1.3.0
+    tems --version                                       # tems 1.4.0
     ```
 
 === "With make"
