@@ -622,15 +622,22 @@ def test_entry_points_are_refused_under_enforcement(plugin_keys, monkeypatch, ca
 
 def test_cli_generate_sign_and_load(tmp_path):
     keys = tmp_path / "keys"
-    made = runner.invoke(cli_module.app, ["generate-plugin-keys", "--out-dir", str(keys)])
+    secret = {"TEMS_SIGNING_PASSPHRASE": "correct horse battery staple"}
+    made = runner.invoke(cli_module.app, ["generate-plugin-keys", "--out-dir", str(keys)],
+                         env=secret)  # fmt: skip
     assert made.exit_code == 0 and "TEMS_PLUGIN_PUBKEY=" in made.output
+    private = keys / "plugin_signing_private.pem"
+    assert private.read_bytes().startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----")
     if os.name == "posix":
-        assert (keys / "plugin_signing_private.pem").stat().st_mode & 0o077 == 0
+        assert private.stat().st_mode & 0o077 == 0
     plugins = tmp_path / "plugins"
     plugins.mkdir()
     path = make_plugin(plugins, "cli_signed")
-    signed = runner.invoke(cli_module.app, ["sign-plugin", str(path), "--key",
-                                            str(keys / "plugin_signing_private.pem")])  # fmt: skip
+    wrong = runner.invoke(cli_module.app, ["sign-plugin", str(path), "--key", str(private)],
+                          env={"TEMS_SIGNING_PASSPHRASE": "wrong"})  # fmt: skip
+    assert wrong.exit_code == 2 and not (plugins / "cli_signed.py.sig").exists()
+    signed = runner.invoke(cli_module.app, ["sign-plugin", str(path), "--key", str(private)],
+                           env=secret)  # fmt: skip
     assert signed.exit_code == 0 and (plugins / "cli_signed.py.sig").exists()
     pub = (keys / "plugin_signing_public.txt").read_text().strip()
     listed = runner.invoke(cli_module.app, ["plugins", "--plugin-dir", str(plugins)],
@@ -638,6 +645,43 @@ def test_cli_generate_sign_and_load(tmp_path):
     assert listed.exit_code == 0 and "cli_signed" in listed.output
     assert runner.invoke(cli_module.app, ["generate-plugin-keys", "--out-dir",
                                           str(keys)]).exit_code == 2  # fmt: skip
+
+
+def test_cli_unencrypted_signing_key_is_explicit_and_warned(tmp_path):
+    keys = tmp_path / "keys"
+    made = runner.invoke(cli_module.app, ["generate-plugin-keys", "--out-dir", str(keys),
+                                          "--no-passphrase"])  # fmt: skip
+    assert made.exit_code == 0 and "UNENCRYPTED" in made.output
+    private = keys / "plugin_signing_private.pem"
+    assert private.read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----")
+    path = make_plugin(tmp_path, "plain_signed")
+    signed = runner.invoke(cli_module.app, ["sign-plugin", str(path), "--key", str(private)])
+    assert signed.exit_code == 0 and "not passphrase-protected" in signed.output
+
+
+def test_encrypted_signing_key_needs_its_passphrase(tmp_path):
+    from tems.integrity import IntegrityError, sign_installation
+    from tems.signing import (
+        PluginSignatureError,
+        generate_plugin_keypair,
+        load_signing_key,
+        read_signature,
+        sign_plugin,
+        signing_key_is_encrypted,
+        verify_plugin,
+    )
+
+    keys = generate_plugin_keypair(tmp_path / "keys", b"s3cret passphrase")
+    assert signing_key_is_encrypted(keys.private_key)
+    assert b"-----BEGIN PRIVATE KEY-----" not in keys.private_key.read_bytes()
+    for bad in (None, b"wrong"):
+        with pytest.raises(PluginSignatureError, match="cannot load signing key"):
+            load_signing_key(keys.private_key, bad)
+    with pytest.raises(IntegrityError, match="cannot load signing key"):
+        sign_installation(keys.private_key, tmp_path, passphrase=b"wrong")
+    path = make_plugin(tmp_path, "enc_signed")
+    sign_plugin(path, keys.private_key, b"s3cret passphrase")
+    verify_plugin(path.name, path.read_bytes(), read_signature(path), pubkey(keys))
 
 
 # == Anti-tamper watchdog ==============================================================

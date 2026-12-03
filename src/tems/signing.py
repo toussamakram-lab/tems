@@ -4,7 +4,9 @@ A plugin runs with the agent's privileges, often root, so TEMS can require
 that every ``--plugin-dir`` plugin is signed by a trusted key:
 
 * ``tems generate-plugin-keys`` creates an Ed25519 key pair (keep the private
-  key offline, with whoever approves plugins).
+  key offline, with whoever approves plugins). The private key is encrypted
+  with a passphrase (PKCS#8, AES-256) unless ``--no-passphrase`` is given.
+  The same key format signs the installation manifest (``tems.integrity``).
 * ``tems sign-plugin plugin.py --key plugin_signing_private.pem`` writes
   ``plugin.py.sig``.
 * With ``TEMS_PLUGIN_PUBKEY`` set (the base64 public key), the loader refuses
@@ -48,6 +50,8 @@ from tems.safeio import (
 )
 
 PUBKEY_ENV = "TEMS_PLUGIN_PUBKEY"
+#: Passphrase of the plugin/installation signing key, for non-interactive signing.
+PASSPHRASE_ENV = "TEMS_SIGNING_PASSPHRASE"  # noqa: S105  # nosec B105
 SIGNATURE_SUFFIX = ".sig"
 DOMAIN = b"TEMS-PLUGIN-SIGNATURE-v1\n"
 PRIVATE_KEY_NAME = "plugin_signing_private.pem"
@@ -145,8 +149,15 @@ class PluginKeyPair:
     public_key_string: str
 
 
-def generate_plugin_keypair(out_dir: str | Path, overwrite: bool = False) -> PluginKeyPair:
+def generate_plugin_keypair(
+    out_dir: str | Path, passphrase: bytes | None = None, overwrite: bool = False
+) -> PluginKeyPair:
     """Create ``plugin_signing_private.pem`` (0600) and ``plugin_signing_public.txt``.
+
+    Args:
+        out_dir: Directory for the two files (created if needed).
+        passphrase: Encrypts the private key (PKCS#8, AES-256); None stores it unencrypted.
+        overwrite: Replace existing files.
 
     Raises:
         PluginSignatureError: if the files exist and ``overwrite`` is False.
@@ -157,10 +168,13 @@ def generate_plugin_keypair(out_dir: str | Path, overwrite: bool = False) -> Plu
         raise PluginSignatureError(f"keys already exist in {out_dir}; use --force to replace")
     secure_mkdir(out_dir, "key directory")
     key = Ed25519PrivateKey.generate()  # uses the OS CSPRNG
+    encryption: serialization.KeySerializationEncryption = (
+        serialization.BestAvailableEncryption(passphrase)
+        if passphrase
+        else serialization.NoEncryption()
+    )
     pem = key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption
     )
     if overwrite:
         private_path.unlink(missing_ok=True)
@@ -171,7 +185,42 @@ def generate_plugin_keypair(out_dir: str | Path, overwrite: bool = False) -> Plu
     return PluginKeyPair(private_path, public_path, public_string)
 
 
-def sign_plugin(plugin: str | Path, private_key_path: str | Path) -> Path:
+def signing_key_is_encrypted(path: str | Path) -> bool:
+    """Whether the PEM signing key at ``path`` needs a passphrase.
+
+    Raises:
+        PluginSignatureError: if the file cannot be read.
+    """
+    try:
+        pem = read_bytes_limited(path, MAX_KEY_BYTES, "signing key")
+    except InputError as exc:
+        raise PluginSignatureError(str(exc)) from None
+    return b"-----BEGIN ENCRYPTED PRIVATE KEY-----" in pem
+
+
+def load_signing_key(path: str | Path, passphrase: bytes | None = None) -> Ed25519PrivateKey:
+    """Load an Ed25519 signing key (PEM, optionally passphrase-protected).
+
+    Raises:
+        PluginSignatureError: if unreadable, the passphrase is wrong or missing, or
+            the key is not Ed25519.
+    """
+    try:
+        pem = read_bytes_limited(path, MAX_KEY_BYTES, "signing key")
+        key = serialization.load_pem_private_key(pem, password=passphrase)
+    except InputError as exc:
+        raise PluginSignatureError(str(exc)) from None
+    except (ValueError, TypeError) as exc:
+        # Never echo key material: only the loader's message ("bad decrypt", ...).
+        raise PluginSignatureError(f"cannot load signing key {path}: {exc}") from None
+    if not isinstance(key, Ed25519PrivateKey):
+        raise PluginSignatureError(f"{path} is not an Ed25519 private key")
+    return key
+
+
+def sign_plugin(
+    plugin: str | Path, private_key_path: str | Path, passphrase: bytes | None = None
+) -> Path:
     """Sign ``plugin`` and write ``<plugin>.sig``; return its path.
 
     Raises:
@@ -180,14 +229,9 @@ def sign_plugin(plugin: str | Path, private_key_path: str | Path) -> Path:
     plugin = Path(plugin)
     try:
         content = read_bytes_limited(plugin, MAX_PLUGIN_BYTES, "plugin")
-        pem = read_bytes_limited(private_key_path, MAX_KEY_BYTES, "plugin signing key")
-        key = serialization.load_pem_private_key(pem, password=None)
     except InputError as exc:
         raise PluginSignatureError(str(exc)) from None
-    except (ValueError, TypeError) as exc:
-        raise PluginSignatureError(f"cannot load signing key {private_key_path}: {exc}") from None
-    if not isinstance(key, Ed25519PrivateKey):
-        raise PluginSignatureError(f"{private_key_path} is not an Ed25519 private key")
+    key = load_signing_key(private_key_path, passphrase)
     signature = key.sign(signed_message(plugin.name, content))
     sig_path = signature_path(plugin)
     write_private(sig_path, base64.b64encode(signature).decode("ascii") + "\n", what="signature")

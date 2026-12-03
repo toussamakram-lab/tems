@@ -30,12 +30,11 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from tems import __version__
-from tems.safeio import MAX_KEY_BYTES, InputError, read_bytes_limited, write_private
-from tems.signing import PluginSignatureError, public_key_from_string
+from tems.safeio import InputError, read_bytes_limited, write_private
+from tems.signing import PluginSignatureError, load_signing_key, public_key_from_string
 
 PUBKEY_ENV = "TEMS_INTEGRITY_PUBKEY"
 MANIFEST_NAME = "_integrity.json"
@@ -88,7 +87,9 @@ def _message(manifest_bytes: bytes) -> bytes:
     return DOMAIN + hashlib.sha256(manifest_bytes).digest()
 
 
-def sign_installation(private_key_path: str | Path, root: Path | None = None) -> Path:
+def sign_installation(
+    private_key_path: str | Path, root: Path | None = None, passphrase: bytes | None = None
+) -> Path:
     """Precompile bytecode, write the manifest of ``root`` and sign it.
 
     Raises:
@@ -96,12 +97,9 @@ def sign_installation(private_key_path: str | Path, root: Path | None = None) ->
     """
     root = root or package_root()
     try:
-        pem = read_bytes_limited(private_key_path, MAX_KEY_BYTES, "signing key")
-        key = serialization.load_pem_private_key(pem, password=None)
-    except (InputError, ValueError, TypeError) as exc:
-        raise IntegrityError(f"cannot load signing key {private_key_path}: {exc}") from None
-    if not isinstance(key, Ed25519PrivateKey):
-        raise IntegrityError(f"{private_key_path} is not an Ed25519 private key")
+        key = load_signing_key(private_key_path, passphrase)
+    except PluginSignatureError as exc:
+        raise IntegrityError(str(exc)) from None
     # Compile now so the .pyc files Python will load are covered by the manifest.
     compileall.compile_dir(str(root), quiet=1, force=True)
     manifest_bytes = json.dumps(build_manifest(root), sort_keys=True, indent=1).encode("utf-8")

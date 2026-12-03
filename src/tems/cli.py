@@ -1161,11 +1161,11 @@ def generate_key_command(
         )
 
 
-def _passphrase(prompt: str, confirm: bool) -> bytes:
-    """Passphrase from $TEMS_COMMANDER_PASSPHRASE, else an interactive hidden prompt."""
+def _passphrase(prompt: str, confirm: bool, env: str | None = None) -> bytes:
+    """Passphrase from ``env`` ($TEMS_COMMANDER_PASSPHRASE by default), else a hidden prompt."""
     from tems.commander import PASSPHRASE_ENV
 
-    value = os.environ.get(PASSPHRASE_ENV) or typer.prompt(
+    value = os.environ.get(env or PASSPHRASE_ENV) or typer.prompt(
         prompt, hide_input=True, confirmation_prompt=confirm
     )
     if not value:
@@ -1250,11 +1250,14 @@ def sign_installation_command(
         ),
     ],
 ) -> None:
-    """Sign this TEMS installation (hash manifest of every file, bytecode included)."""
+    """Sign this TEMS installation (hash manifest of every file, bytecode included).
+
+    An encrypted key is unlocked with [cyan]TEMS_SIGNING_PASSPHRASE[/] or a prompt.
+    """
     from tems.integrity import IntegrityError, package_root, sign_installation
 
     try:
-        manifest = sign_installation(key)
+        manifest = sign_installation(key, passphrase=_signing_key_passphrase(key))
     except (IntegrityError, OSError) as exc:
         raise _fail(str(exc)) from None
     console.print(f"[bold green]Signed[/] {esc(package_root())} -> {esc(manifest)}")
@@ -1319,23 +1322,62 @@ def _run_watchdog(ctx: Any, audit_log: Path) -> None:
     raise typer.Exit(Watchdog(child_args, audit).run())
 
 
+def _signing_key_passphrase(key: Path) -> bytes | None:
+    """The passphrase for an encrypted signing key; None (with a warning) for a plain one."""
+    from tems.signing import PASSPHRASE_ENV, PluginSignatureError, signing_key_is_encrypted
+
+    try:
+        encrypted = signing_key_is_encrypted(key)
+    except PluginSignatureError as exc:
+        raise _fail(str(exc)) from None
+    if encrypted:
+        return _passphrase("Passphrase for the signing key", confirm=False, env=PASSPHRASE_ENV)
+    err_console.print(
+        f"[yellow]Warning:[/] {esc(key)} is not passphrase-protected. Create an encrypted "
+        "key with [cyan]tems generate-plugin-keys[/]."
+    )
+    return None
+
+
 @app.command("generate-plugin-keys")
 def generate_plugin_keys_command(
     out_dir: Annotated[
         Path,
         typer.Option(metavar="DIR", file_okay=False, help="Where to write the key pair."),
     ] = Path("keys"),
+    no_passphrase: Annotated[
+        bool,
+        typer.Option(
+            "--no-passphrase",
+            help="Store the private key unencrypted (not recommended; lab use only).",
+        ),
+    ] = False,
     force: Annotated[bool, typer.Option("--force", help="Replace an existing key pair.")] = False,
 ) -> None:
-    """Generate an Ed25519 key pair for signing plugins.
+    """Generate an Ed25519 key pair for signing plugins and the installation.
 
     Keep [cyan]plugin_signing_private.pem[/] offline with whoever approves plugins;
-    set [cyan]TEMS_PLUGIN_PUBKEY[/] on agents to the printed public key.
+    set [cyan]TEMS_PLUGIN_PUBKEY[/] on agents to the printed public key. The private
+    key is passphrase-protected; the passphrase comes from
+    [cyan]TEMS_SIGNING_PASSPHRASE[/] or a prompt.
     """
-    from tems.signing import PluginSignatureError, generate_plugin_keypair
+    from tems.signing import (
+        PASSPHRASE_ENV,
+        PRIVATE_KEY_NAME,
+        PUBLIC_KEY_NAME,
+        PluginSignatureError,
+        generate_plugin_keypair,
+    )
 
+    if not force and any((out_dir / n).exists() for n in (PRIVATE_KEY_NAME, PUBLIC_KEY_NAME)):
+        raise _fail(f"keys already exist in {out_dir}; use --force to replace")  # before prompting
+    passphrase = None
+    if no_passphrase:
+        err_console.print("[yellow]Warning:[/] the private key will be stored UNENCRYPTED.")
+    else:
+        passphrase = _passphrase("Passphrase for the signing key", confirm=True, env=PASSPHRASE_ENV)
     try:
-        pair = generate_plugin_keypair(out_dir, overwrite=force)
+        pair = generate_plugin_keypair(out_dir, passphrase, overwrite=force)
     except (PluginSignatureError, OSError) as exc:
         raise _fail(str(exc)) from None
     grid = Table.grid(padding=(0, 2))
@@ -1343,6 +1385,7 @@ def generate_plugin_keys_command(
     grid.add_column()
     grid.add_row("Private key", f"{esc(pair.private_key)}  [bold red](offline; never on agents)[/]")
     grid.add_row("Public key", esc(pair.public_key))
+    grid.add_row("Protection", "unencrypted" if no_passphrase else "passphrase (PKCS#8, AES-256)")
     grid.add_row("Agent setting", f"TEMS_PLUGIN_PUBKEY={pair.public_key_string}")
     console.print(Panel(grid, title="Plugin signing key pair (Ed25519)", border_style="blue"))
 
@@ -1364,13 +1407,17 @@ def sign_plugin_command(
         ),
     ],
 ) -> None:
-    """Sign a plugin file, writing [cyan]<plugin>.sig[/] next to it."""
+    """Sign a plugin file, writing [cyan]<plugin>.sig[/] next to it.
+
+    An encrypted key is unlocked with [cyan]TEMS_SIGNING_PASSPHRASE[/] or a prompt.
+    """
     from tems.signing import PluginSignatureError, sign_plugin
 
     if plugin.suffix != ".py":
         raise _fail(f"{plugin} is not a .py plugin")
+    passphrase = _signing_key_passphrase(key)
     try:
-        sig = sign_plugin(plugin, key)
+        sig = sign_plugin(plugin, key, passphrase)
     except (PluginSignatureError, OSError) as exc:
         raise _fail(str(exc)) from None
     console.print(f"[bold green]Signed[/] {esc(plugin)} -> {esc(sig)}")
