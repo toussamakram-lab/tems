@@ -89,13 +89,17 @@ def test_index_page_and_security_headers(audit):
     response = client_for(audit.path).get("/")
     assert response.status_code == 200
     html = response.text
-    assert "cdn.tailwindcss.com" in html
+    # Works offline (DDIL): the page loads nothing from another host.
+    assert not re.search(r'(src|href)="(https?:)?//', html)
+    assert "cdn." not in html
     assert "AUDIT CHAIN" in html and "api/logs" in html
     assert "innerHTML" not in html  # audit data is only ever inserted as text
 
     csp = response.headers["content-security-policy"]
     nonce = re.search(r"'nonce-([^']+)'", csp).group(1)
-    assert html.count(f'nonce="{nonce}"') == 2  # the Tailwind tag and our script
+    assert html.count(f'nonce="{nonce}"') == 2  # our stylesheet and our script
+    assert f"style-src 'nonce-{nonce}'" in csp and "unsafe-inline" not in csp
+    assert 'style="' not in html  # no inline style attributes for the CSP to allow
     assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
     assert response.headers["x-frame-options"] == "DENY"
     assert response.headers["x-content-type-options"] == "nosniff"

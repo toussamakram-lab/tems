@@ -3,7 +3,7 @@
 Endpoints:
 
 ``GET /``
-    Single-page dashboard (Tailwind CSS from its CDN, vanilla JS) that polls
+    Single-page dashboard (self-contained CSS, vanilla JS, nothing loaded from outside) that polls
     ``/api/logs`` and shows the mission phase, recent anomalies and a large
     green/red audit-chain integrity indicator.
 ``GET /api/logs``
@@ -41,7 +41,6 @@ from tems.logger import AuditLog, AuditLogError, AuditLogKeyError
 MAX_EVENTS = 50
 #: Anomalies shown in the table.
 MAX_ANOMALIES = 20
-TAILWIND_CDN = "https://cdn.tailwindcss.com"
 
 
 @dataclass
@@ -345,12 +344,10 @@ def create_app(
             nonce=nonce,
             version=__version__,
             refresh_ms=int(refresh_seconds * 1000),
-            tailwind=TAILWIND_CDN,
         )
         csp = (
             "default-src 'none'; "
-            f"script-src 'nonce-{nonce}' {TAILWIND_CDN}; "
-            "style-src 'self' 'unsafe-inline'; "
+            f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
             "connect-src 'self'; img-src 'self' data:; "
             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )

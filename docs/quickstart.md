@@ -331,8 +331,9 @@ every 2 s (`--refresh`). `GET /api/logs` returns the same data as JSON.
     cookie. Use `--tls-cert`/`--tls-key` on any untrusted network, or the token and the
     audit data travel in clear.
 
-Styling comes from the Tailwind CSS CDN. When the device is offline, a built-in fallback
-style keeps the page readable, and the integrity indicator still turns green or red.
+The page is self-contained: its stylesheet and script are served with it, and it loads
+nothing from the internet, so it looks the same on a disconnected device. Its
+Content-Security-Policy allows only that stylesheet and script (per-request nonce).
 
 ## Deploy as a service
 

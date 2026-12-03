@@ -253,7 +253,7 @@ tactical edge none of that holds.
 | Sync | `tems.sync` | Store-and-forward audit forwarding (simulated or HTTPS C2) |
 | DPI | `tems.plugins.pcap` | PCAP replay: packet rate, DNS query length, destinations, SYNs |
 | Forensics | `tems.executor` | `capture_forensics`: zipped, hashed incident bundles |
-| Dashboard | `tems.dashboard` | Read-only Commander's Dashboard (FastAPI + Tailwind) |
+| Dashboard | `tems.dashboard` | Read-only Commander's Dashboard (FastAPI; self-contained page, works offline) |
 | Deployment | `deploy/`, `tems.winservice` | systemd units, Windows service host + `sc.exe` installer |
 | UI / CLI | `tems.ui`, `tems.cli` | Rich dashboard and Typer CLI |
 | Audit log | `tems.logger` | Tamper-evident JSONL, optional Fernet encryption, `tems verify-log` |
