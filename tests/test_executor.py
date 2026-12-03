@@ -9,6 +9,10 @@ from conftest import FakeRunner
 from tems.executor import (
     CHAIN_IN,
     CHAIN_OUT,
+    MACOS_DUMMYNET_PIPE,
+    MACOS_ISOLATE_ANCHOR,
+    MACOS_THROTTLE_ANCHOR,
+    PF_RULES_PLACEHOLDER,
     WINDOWS_RULE_OUT,
     ActionExecutor,
     complement_ranges,
@@ -34,7 +38,7 @@ def test_dry_run_is_the_default():
 
 
 @pytest.mark.parametrize("action", [a.value for a in Action if a is not Action.KILL_PROCESS])
-@pytest.mark.parametrize("platform", ["linux", "win32"])
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
 def test_dry_run_never_runs_commands(action, platform, fake_runner):
     result = ActionExecutor(platform=platform, runner=fake_runner, interface="eth0").execute(action)
     assert result.success and result.dry_run and not result.executed
@@ -145,7 +149,7 @@ def test_complement_ranges():
 
 
 def test_unsupported_platform(fake_runner, privileged):
-    result = live("darwin", fake_runner).isolate_network()
+    result = live("freebsd14", fake_runner).isolate_network()
     assert not result.success and "not supported" in result.detail
 
 
@@ -162,6 +166,84 @@ def test_restore_windows(fake_runner, privileged):
     flat = [" ".join(c) for c in fake_runner.commands]
     assert any("delete rule" in c for c in flat)
     assert any("Remove-NetQosPolicy" in c for c in flat)
+
+
+# -- macOS (pf, dummynet) ------------------------------------------------------------
+
+
+class PfRunner(FakeRunner):
+    """Also records the rules file pfctl is given, read while it still exists."""
+
+    def __init__(self, fail_on=()):
+        super().__init__(fail_on)
+        self.rules: list[str] = []
+        self.rules_paths: list[str] = []
+
+    def __call__(self, cmd):
+        if cmd[0] == "pfctl" and "-f" in cmd:
+            path = cmd[cmd.index("-f") + 1]
+            self.rules_paths.append(path)
+            with open(path, encoding="utf-8") as fh:
+                self.rules.append(fh.read())
+        return super().__call__(cmd)
+
+
+def test_macos_isolation_loads_pf_rules_then_cuts_existing_connections(privileged):
+    import os
+
+    runner = PfRunner()
+    result = live("darwin", runner, allowed_hosts=["10.0.0.5", "fd00::1"]).isolate_network()
+    assert result.executed and result.success
+    assert [c[:3] for c in runner.commands] == [
+        ["pfctl", "-a", MACOS_ISOLATE_ANCHOR], ["pfctl", "-E"], ["pfctl", "-F", "states"],
+    ]  # fmt: skip
+    [rules] = runner.rules
+    lines = rules.splitlines()
+    assert lines[0] == "pass quick on lo0 all no state"
+    assert "pass quick from any to 10.0.0.5/32 no state" in lines
+    assert "pass quick from fd00::1/128 to any no state" in lines
+    assert lines[-1] == "block drop quick all"  # everything else, IPv4 and IPv6
+    assert not os.path.exists(runner.rules_paths[0])  # the private rules file is removed
+
+
+def test_macos_isolation_rolls_back_on_failure(privileged):
+    runner = PfRunner(fail_on=["-F states"])
+    result = live("darwin", runner).isolate_network()
+    assert not result.success and "failed" in result.detail
+    assert runner.commands[-1] == ["pfctl", "-a", MACOS_ISOLATE_ANCHOR, "-F", "all"]
+
+
+def test_macos_dry_run_shows_rules_and_writes_nothing(fake_runner):
+    result = ActionExecutor(platform="darwin", runner=fake_runner).execute("isolate_network")
+    assert result.success and not result.executed and fake_runner.commands == []
+    assert f"pfctl -a {MACOS_ISOLATE_ANCHOR} -f '{PF_RULES_PLACEHOLDER}'" in result.commands
+    assert "block drop quick all" in result.detail
+
+
+def test_macos_throttle(privileged):
+    runner = PfRunner()
+    result = live("darwin", runner, throttle_kbit=128, interface="en0").throttle_network()
+    assert result.executed and "128 kbit/s" in result.detail
+    assert runner.commands[0] == ["dnctl", "pipe", str(MACOS_DUMMYNET_PIPE), "config",
+                                  "bw", "128Kbit/s"]  # fmt: skip
+    assert runner.commands[1][:3] == ["pfctl", "-a", MACOS_THROTTLE_ANCHOR]
+    assert runner.rules == [f"dummynet out quick on en0 all pipe {MACOS_DUMMYNET_PIPE}\n"]
+
+
+def test_restore_macos(fake_runner, privileged):
+    result = live("darwin", fake_runner).restore_network()
+    assert result.executed
+    assert fake_runner.commands == [
+        ["pfctl", "-a", MACOS_ISOLATE_ANCHOR, "-F", "all"],
+        ["pfctl", "-a", MACOS_THROTTLE_ANCHOR, "-F", "all"],
+        ["dnctl", "pipe", "delete", str(MACOS_DUMMYNET_PIPE)],
+    ]
+
+
+def test_macos_without_privileges_writes_nothing(fake_runner, monkeypatch):
+    monkeypatch.setattr(ActionExecutor, "has_privileges", staticmethod(lambda: False))
+    result = live("darwin", fake_runner).isolate_network()
+    assert not result.success and "root" in result.detail and fake_runner.commands == []
 
 
 # -- throttle_network ----------------------------------------------------------------

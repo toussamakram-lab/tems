@@ -10,9 +10,13 @@ Implemented actions:
 ``isolate_network``
     Linux: ``iptables``/``ip6tables`` chains that drop all traffic except
     loopback and allow-listed hosts. Windows: ``netsh advfirewall`` block rules.
+    macOS: ``pf`` rules in the ``com.apple/tems.isolate`` anchor (evaluated by
+    the stock ``/etc/pf.conf``), then the state table is flushed so existing
+    connections are cut too.
 ``throttle_network``
     Linux: ``tc`` token-bucket filter on the egress interface.
-    Windows: a ``NetQosPolicy`` throttle.
+    Windows: a ``NetQosPolicy`` throttle. macOS: a ``dnctl`` dummynet pipe fed
+    by a ``pf`` rule in the ``com.apple/tems.throttle`` anchor.
 ``kill_process``
     Terminates (then kills) the given or busiest non-protected process via psutil.
 ``snapshot_evidence``
@@ -47,6 +51,7 @@ import shutil
 import socket
 import subprocess  # nosec B404 - fixed argument lists only, never a shell
 import sys
+import tempfile
 import time
 import zipfile
 from collections.abc import Callable, Iterable, Sequence
@@ -71,6 +76,14 @@ WINDOWS_RULE_IN = "TEMS_ISOLATE_IN"
 WINDOWS_RULE_OUT = "TEMS_ISOLATE_OUT"
 WINDOWS_QOS_POLICY = "TEMS_THROTTLE"
 COMMAND_TIMEOUT_SECONDS = 30
+#: pf anchors for macOS. The stock /etc/pf.conf evaluates ``anchor "com.apple/*"``
+#: and ``dummynet-anchor "com.apple/*"``, so rules here apply without editing it.
+MACOS_ISOLATE_ANCHOR = "com.apple/tems.isolate"
+MACOS_THROTTLE_ANCHOR = "com.apple/tems.throttle"
+#: dummynet pipe number used for throttling on macOS.
+MACOS_DUMMYNET_PIPE = 47305
+#: Shown in dry-run plans where the real, private rules file path will go.
+PF_RULES_PLACEHOLDER = "<pf rules file>"
 
 #: Process names (lower-case) that kill_process never targets.
 PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
@@ -83,6 +96,9 @@ PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
         "system", "system idle process", "registry", "smss.exe", "csrss.exe",
         "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
         "fontdrvhost.exe", "dwm.exe", "memcompression", "secure system",
+        # macOS
+        "launchd", "kernel_task", "windowserver", "loginwindow", "configd",
+        "mdnsresponder", "opendirectoryd", "securityd", "syslogd", "logd", "notifyd",
     }
 )  # fmt: skip
 _KERNEL_THREAD_PREFIXES = ("kworker", "ksoftirqd", "migration", "rcu_", "kswapd", "watchdog")
@@ -307,6 +323,11 @@ class ActionExecutor:
         """True when targeting Windows."""
         return self.platform == "win32"
 
+    @property
+    def is_macos(self) -> bool:
+        """True when targeting macOS."""
+        return self.platform == "darwin"
+
     @staticmethod
     def has_privileges() -> bool:
         """Whether this process is root (POSIX) or an elevated Administrator (Windows)."""
@@ -401,6 +422,18 @@ class ActionExecutor:
                 return self._result(action, False, f"isolation failed: {error}", plan)
             return self._result(action, True, "network isolated by Windows Firewall", plan)
 
+        if self.is_macos:
+            return self._apply_pf(
+                action,
+                MACOS_ISOLATE_ANCHOR,
+                self.pf_isolation_rules(),
+                before=[],
+                # Packets of existing connections match pf state entries and skip the
+                # rules, so the state table is flushed to cut them as well.
+                after=[["pfctl", "-F", "states"]],
+                what="block all traffic except loopback/allow-list (pf)",
+            )
+
         return self._unsupported(action)
 
     def restore_network(self) -> ExecutionResult:
@@ -421,6 +454,14 @@ class ActionExecutor:
                 plan.append(["tc", "qdisc", "del", "dev", iface, "root"])
         elif self.is_windows:
             plan = self._netsh_plan()[0] + [self._powershell(self._qos_remove_script())]
+        elif self.is_macos:
+            # pf itself stays enabled: other software may rely on it, and the emptied
+            # TEMS anchors no longer filter anything.
+            plan = [
+                ["pfctl", "-a", MACOS_ISOLATE_ANCHOR, "-F", "all"],
+                ["pfctl", "-a", MACOS_THROTTLE_ANCHOR, "-F", "all"],
+                ["dnctl", "pipe", "delete", str(MACOS_DUMMYNET_PIPE)],
+            ]
         else:
             return self._unsupported(action)
         if self.dry_run:
@@ -472,6 +513,67 @@ class ActionExecutor:
         ]  # fmt: skip
         return teardown, setup
 
+    def pf_isolation_rules(self) -> str:
+        """pf rules (for :data:`MACOS_ISOLATE_ANCHOR`) that isolate a macOS host.
+
+        Stateless passes for loopback and the allow-list (so existing connections to
+        allowed hosts survive the state flush), then drop everything else. ``quick``
+        ends evaluation at the first match. Rules without an address family cover
+        IPv4 and IPv6.
+        """
+        rules = ["pass quick on lo0 all no state"]
+        for host in self.allowed_hosts:
+            rules.append(f"pass quick from any to {host} no state")
+            rules.append(f"pass quick from {host} to any no state")
+        rules.append("block drop quick all")
+        return "\n".join(rules) + "\n"
+
+    def pf_throttle_rules(self) -> str:
+        """pf rule (for :data:`MACOS_THROTTLE_ANCHOR`) sending egress through the pipe."""
+        on = f" on {self.interface}" if self.interface else ""
+        return f"dummynet out quick{on} all pipe {MACOS_DUMMYNET_PIPE}\n"
+
+    def _apply_pf(
+        self,
+        action: str,
+        anchor: str,
+        rules: str,
+        *,
+        before: list[list[str]],
+        after: list[list[str]],
+        what: str,
+    ) -> ExecutionResult:
+        """Load ``rules`` into a pf ``anchor`` (with setup commands around it).
+
+        pfctl reads rules from a file, so they are written to a fresh private
+        directory (0700, created by :func:`tempfile.mkdtemp`) that no other user can
+        enter or plant a link in, and removed afterwards.
+        """
+
+        def plan_for(rules_file: str) -> list[list[str]]:
+            return [*before, ["pfctl", "-a", anchor, "-f", rules_file], ["pfctl", "-E"], *after]
+
+        if self.dry_run:
+            shown = plan_for(PF_RULES_PLACEHOLDER)
+            result = self._planned(action, shown, what)
+            summary = "; ".join(rules.strip().splitlines())
+            return self._result(action, True, f"{result.detail}; pf rules: {summary}", shown)
+        if (denied := self._privilege_error(action)) is not None:
+            return denied
+        workdir = tempfile.mkdtemp(prefix="tems-pf-")
+        try:
+            rules_file = os.path.join(workdir, "rules.conf")
+            with open_private(Path(rules_file), "w", "pf rules") as fh:
+                fh.write(rules)
+            plan = plan_for(rules_file)
+            ok, error = self._run_all(plan)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        if not ok:
+            self._run_all([["pfctl", "-a", anchor, "-F", "all"]], ignore_errors=True)  # roll back
+            return self._result(action, False, f"{action} failed: {error}", plan)
+        return self._result(action, True, what.removesuffix(" (pf)"), plan)
+
     def _windows_block_ranges(self) -> str:
         """Address ranges to block: everything except the allow-list.
 
@@ -511,6 +613,25 @@ class ActionExecutor:
             )
             plan = [self._powershell(script)]
             target = f"TCP/UDP traffic limited to {self.throttle_kbit} kbit/s"
+        elif self.is_macos:
+            where = f"on {self.interface}" if self.interface else "on all interfaces"
+            return self._apply_pf(
+                action,
+                MACOS_THROTTLE_ANCHOR,
+                self.pf_throttle_rules(),
+                before=[
+                    [
+                        "dnctl",
+                        "pipe",
+                        str(MACOS_DUMMYNET_PIPE),
+                        "config",
+                        "bw",
+                        f"{self.throttle_kbit}Kbit/s",
+                    ],
+                ],
+                after=[],
+                what=f"egress {where} limited to {self.throttle_kbit} kbit/s",
+            )
         else:
             return self._unsupported(action)
 
