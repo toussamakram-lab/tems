@@ -4,7 +4,8 @@ This document states what TEMS protects, against whom, how, and where its protec
 **ends**. Security is a property of a whole system: TEMS is one layer of defence in
 depth, not a guarantee that a device cannot be compromised.
 
-This version describes **TEMS 1.2.1**. Section 9 lists what changed between releases.
+This version describes **TEMS 1.2.1** and the unreleased changes after it. Section 9 lists
+what changed between releases.
 
 Every mitigation below is backed by code and, where it can be automated, by tests
 (`tests/test_hardening.py`, `tests/test_fuzz.py`). CI also runs `bandit`,
@@ -12,7 +13,7 @@ Every mitigation below is backed by code and, where it can be automated, by test
 
 ## 1. System and scope
 
-TEMS runs on a tactical edge device (Linux or Windows), usually as a service with root or
+TEMS runs on a tactical edge device (Linux, Windows or macOS), usually as a service with root or
 Administrator rights, so it can apply firewall rules and stop processes. It:
 
 - collects telemetry;
@@ -117,6 +118,7 @@ physical security of the device. TEMS assumes these are protected by other means
 | Anomaly flood exhausts CPU or the log (T1/T2) | Cooldown circuit breaker; ML paused, threat intel stays on | `tests/test_cooldown.py` |
 | Agent killed (T2 with rights, T5) | Watchdog restarts it; crash-loop limit | `test_watchdog_restarts_a_killed_agent` |
 | Dashboard flooded (T2) | Token-bucket rate limit, bounded concurrency | `test_api_is_rate_limited` |
+| Dashboard depends on an outside server (T1, DDIL) | The page is self-contained: no CDN, nothing loaded from another host; CSP allows only its own nonce'd style and script | `test_index_page_and_security_headers` |
 | Evidence fills the disk (T1) | One forensic capture per 60 s | `test_cooldown_prevents_disk_filling` |
 
 ### Elevation of privilege
@@ -137,7 +139,7 @@ physical security of the device. TEMS assumes these are protected by other means
 | ML evasion: low-and-slow attacks under the thresholds, gradual baseline drift | Anomaly detection is statistical | Threat intel, per-phase thresholds, periodic retraining on vetted data |
 | Unsetting `TEMS_PLUGIN_PUBKEY` / `TEMS_INTEGRITY_PUBKEY` disables enforcement (with a warning) | Required for development; whoever controls the agent's environment controls the agent | Set them in the root-owned service configuration |
 | Overwritten keys may persist physically on flash storage | File systems and SSDs do not guarantee in-place erasure | Full-disk encryption |
-| Plugin and installation signing keys are stored unencrypted | Kept simple for offline signing machines | Keep them offline (air-gapped signer) |
+| A stolen signing key file can be brute-forced offline | It is passphrase-protected (PKCS#8, AES-256), but a weak passphrase can be guessed; `--no-passphrase` keys have no protection | Strong passphrase; keep the key offline (air-gapped signer) |
 | Windows file-permission checks rely on ACLs, not POSIX modes | Different OS model | Use the installer's restricted `ProgramData` directory |
 | Never independently penetration-tested | Project scope | External assessment before operational use |
 
@@ -153,7 +155,8 @@ physical security of the device. TEMS assumes these are protected by other means
 
 | Check | Where |
 |---|---|
-| Unit, integration and attack tests | `pytest` (CI on Linux and Windows, Python 3.10–3.12) |
+| Unit, integration and attack tests | `pytest` (CI on Linux and Windows with Python 3.10–3.13, and on macOS) |
+| macOS response rules | CI parses the generated `pf` and dummynet rules with the real `pfctl -n` on macOS |
 | Property-based fuzzing of every parser | `tests/test_fuzz.py` (`HYPOTHESIS_PROFILE=deep` for long runs; a deep run found the 1.2.1 STIX bug) |
 | Static security analysis | `bandit -c pyproject.toml -r src/tems` (all severities) |
 | Type safety | `mypy --strict` |
@@ -166,6 +169,7 @@ physical security of the device. TEMS assumes these are protected by other means
 
 | TEMS version | Changes to this threat model |
 |---|---|
+| Unreleased | Signing keys are passphrase-protected (residual risk narrowed to weak passphrases). The dashboard loads nothing from outside (new denial-of-service row). macOS joins the platforms, with `pf` isolation and dummynet throttling. |
 | 1.2.1 | Denial of service: a STIX bundle without `objects` raised an unhandled `AttributeError` and stopped `tems run --stix` at start-up (T4). Fixed, with a regression test. No other threat, mitigation or residual risk changed. |
 | 1.2.0 | First version. Covers plugin signing, the watchdog, the forward-secure audit log, installation integrity and the security audit. |
 

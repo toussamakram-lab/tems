@@ -123,7 +123,8 @@ The 1.0.1 security audit added the following; each item has a regression test in
   This is by design for development. Anyone who can change the agent's environment
   already controls the agent, so set the key in the root-owned service configuration
   (systemd unit, Windows service registry), not in a user shell.
-- The plugin signing private key is stored unencrypted; keep it offline.
+- The plugin and installation signing key is passphrase-protected, but a weak passphrase
+  can be guessed from a stolen key file; use a strong one and keep the key offline.
 - The watchdog restarts the agent but not itself: run it under a service manager.
 
 ## Hardening guidance for deployments

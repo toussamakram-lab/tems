@@ -218,8 +218,9 @@ On fielded devices, require every plugin to be signed by whoever approves plugin
 
 ```bash
 # Once, on the approver's (offline) machine
+export TEMS_SIGNING_PASSPHRASE='…'           # or you will be prompted
 tems generate-plugin-keys --out-dir keys/
-#   -> keys/plugin_signing_private.pem (keep offline)
+#   -> keys/plugin_signing_private.pem (passphrase-protected; keep offline)
 #   -> keys/plugin_signing_public.txt, and prints TEMS_PLUGIN_PUBKEY=<base64 public key>
 
 # For each approved plugin version
@@ -242,7 +243,12 @@ With `TEMS_PLUGIN_PUBKEY` set:
 - installed (entry-point) plugins cannot carry a signature, so they are not loaded;
 - a malformed key value is an error, never a silent fallback to "unsigned allowed".
 
-Without the variable, each plugin loads with a warning that it is unverified. Use that
+The private key is encrypted with the passphrase (PKCS#8, AES-256), so a copied key file
+is useless without it. `sign-plugin` and `sign-installation` ask for it, or read
+`TEMS_SIGNING_PASSPHRASE`. `--no-passphrase` stores the key unencrypted, for labs only;
+signing with such a key prints a warning.
+
+Without `TEMS_PLUGIN_PUBKEY`, each plugin loads with a warning that it is unverified. Use that
 for development only. Re-sign a plugin after every change.
 
 ## Security considerations

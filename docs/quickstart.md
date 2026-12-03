@@ -2,10 +2,12 @@
 
 ## Requirements
 
-- Python **3.10, 3.11 or 3.12** (3.13 also works locally)
-- Linux or Windows. Detection runs anywhere; the network executors support Linux
-  (`iptables`, `ip6tables`, `tc`) and Windows (`netsh`, `NetQosPolicy`).
-- For live response (`--execute`): root on Linux, an elevated Administrator shell on Windows.
+- Python **3.10, 3.11, 3.12 or 3.13**
+- Linux, Windows or macOS. Detection runs anywhere; the network executors support Linux
+  (`iptables`, `ip6tables`, `tc`), Windows (`netsh`, `NetQosPolicy`) and macOS
+  (`pf`: `pfctl`, `dnctl`).
+- For live response (`--execute`): root on Linux and macOS, an elevated Administrator
+  shell on Windows.
 
 ## Install
 
@@ -96,17 +98,21 @@ the device is in a known-good state.
 sudo tems run --phase emcon --execute --interactive --allow-host 10.10.0.1
 ```
 
-| Action | Linux | Windows |
-|---|---|---|
-| `isolate_network` | `iptables`/`ip6tables` chains `TEMS_ISOLATE_IN/OUT`: drop everything except loopback and `--allow-host` | `netsh advfirewall` block rules `TEMS_ISOLATE_IN/OUT` (complement of the allow-list) |
-| `throttle_network` | `tc` token bucket on the egress interface (`--interface`, `--throttle-kbit`) | `NetQosPolicy` `TEMS_THROTTLE` |
-| `kill_process` | Terminates the busiest non-protected process (graceful, then forced after 3 s) | same |
-| `snapshot_evidence` | JSON snapshot of processes and connections in `--evidence-dir`, SHA-256 logged | same |
-| `capture_forensics` | Incident bundle (process tree, connections, manifest), zipped, SHA-256 logged | same |
-| `log`, `alert_operator` | Recorded in the audit log, shown to the operator | same |
+| Action | Linux | Windows | macOS |
+|---|---|---|---|
+| `isolate_network` | `iptables`/`ip6tables` chains `TEMS_ISOLATE_IN/OUT`: drop everything except loopback and `--allow-host` | `netsh advfirewall` block rules `TEMS_ISOLATE_IN/OUT` (complement of the allow-list) | `pf` anchor `com.apple/tems.isolate`: pass `lo0` and `--allow-host`, drop the rest; existing connections are cut (state table flushed) |
+| `throttle_network` | `tc` token bucket on the egress interface (`--interface`, `--throttle-kbit`) | `NetQosPolicy` `TEMS_THROTTLE` | `dnctl` dummynet pipe, fed by the `pf` anchor `com.apple/tems.throttle` (all interfaces, or `--interface`) |
+| `kill_process` | Terminates the busiest non-protected process (graceful, then forced after 3 s) | same | same |
+| `snapshot_evidence` | JSON snapshot of processes and connections in `--evidence-dir`, SHA-256 logged | same | same |
+| `capture_forensics` | Incident bundle (process tree, connections, manifest), zipped, SHA-256 logged | same | same |
+| `log`, `alert_operator` | Recorded in the audit log, shown to the operator | same | same |
 
 TEMS never kills PID 0/1, itself, its parent, kernel threads or critical services
-(`systemd`, `sshd`, `lsass.exe`, `csrss.exe`, `svchost.exe`, …).
+(`systemd`, `sshd`, `lsass.exe`, `csrss.exe`, `svchost.exe`, `launchd`, `WindowServer`, …).
+
+On macOS, the `com.apple/` anchors are evaluated by the stock `/etc/pf.conf`, so nothing
+in it needs editing. `tems restore` empties them and deletes the pipe; `pf` itself stays
+enabled, because other software may rely on it.
 
 Undo network isolation and throttling:
 
@@ -619,6 +625,9 @@ export TEMS_INTEGRITY_PUBKEY=<base64 public key>
 tems verify-installation                                       # or just: tems run ...
 ```
 
+The key is the one from `tems generate-plugin-keys` and is passphrase-protected:
+`sign-installation` asks for the passphrase, or reads `TEMS_SIGNING_PASSPHRASE`.
+
 `sign-installation` precompiles bytecode and signs a manifest of every file in the
 installed `tems` package, `.pyc` files included. With `TEMS_INTEGRITY_PUBKEY` set,
 `tems run` refuses to start if any file was modified, removed or **added**. Re-sign after
@@ -785,7 +794,7 @@ tems dashboard        Serve the Commander's Dashboard (read-only web view)
 tems report           Write the standalone HTML After-Action Report
 tems generate-key     Create a key for encrypting the audit log (TEMS_AUDIT_KEY)
 tems generate-keys    Create the Commander RSA key pair for evidence encryption
-tems generate-plugin-keys  Create the Ed25519 key pair for signing plugins
+tems generate-plugin-keys  Create the (passphrase-protected) Ed25519 signing key pair
 tems sign-plugin      Sign a plugin file (writes <plugin>.py.sig)
 tems init-audit-mac   Provision forward-secure MACs for the audit log
 tems sign-installation / verify-installation   Sign / check TEMS's own files

@@ -7,10 +7,10 @@
 **Offline-first, explainable, mission-aware security for tactical edge devices.**
 
 [![CI](https://github.com/toussamakram-lab/tems/actions/workflows/python-app.yml/badge.svg?branch=main)](https://github.com/toussamakram-lab/tems/actions/workflows/python-app.yml?query=branch%3Amain)
-[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue?logo=python&logoColor=white)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230.svg)](https://github.com/astral-sh/ruff)
-[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey)](#requirements)
+[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)](#requirements)
 [![Release](https://img.shields.io/github/v/release/toussamakram-lab/tems?label=release&color=success)](https://github.com/toussamakram-lab/tems/releases/latest)
 [![ATT&CK](https://img.shields.io/badge/MITRE-ATT%26CK%20mapped-red)](docs/quickstart.md#mitre-attck-mapping)
 [![STIX](https://img.shields.io/badge/threat%20intel-STIX%202.1-orange)](docs/quickstart.md#stix-21-threat-intel)
@@ -333,9 +333,9 @@ Plugins can also ship as pip packages through the `tems.plugins` entry point. Se
 
 ## Requirements
 
-- Python 3.10–3.12, on Linux or Windows.
+- Python 3.10–3.13, on Linux, Windows or macOS.
 - Live network response: root + `iptables`/`ip6tables`/`tc` on Linux; an elevated
-  Administrator shell on Windows.
+  Administrator shell on Windows; root + `pf` (`pfctl`, `dnctl`) on macOS.
 
 ## Development
 
@@ -346,7 +346,7 @@ make lint    # ruff
 make docs    # zensical build --strict
 ```
 
-CI runs ruff and pytest on Ubuntu and Windows with Python 3.10, 3.11 and 3.12, builds the
+CI runs ruff and pytest on Ubuntu and Windows with Python 3.10–3.13 and on macOS, builds the
 docs and builds the Docker image. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Roadmap

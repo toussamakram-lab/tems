@@ -7,8 +7,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **macOS response.** `isolate_network` loads `pf` rules into the `com.apple/tems.isolate`
+  anchor (loopback and `--allow-host` pass, everything else is dropped, and existing
+  connections are cut). `throttle_network` uses a `dnctl` dummynet pipe. `tems restore`
+  undoes both. `kill_process` never targets core macOS processes.
+- CI tests Python 3.13 on Ubuntu and Windows, and runs the tests on macOS with Python
+  3.10 and 3.13. On macOS, the real `pfctl` parses the generated rules.
+
 ### Changed
 
+- **Dashboard works fully offline.** Its stylesheet is served with the page instead of
+  the Tailwind CSS CDN. The Content-Security-Policy no longer allows the CDN or
+  `'unsafe-inline'`: only the page's own style and script, by per-request nonce.
+- The docs site is built with Zensical, the successor of Material for MkDocs (end of life
+  May 2027). `mkdocs.yml` is unchanged.
 - `make lock` passes `--upgrade` to uv, so it resolves the latest releases exactly as CI's
   lock-file freshness check does. Without it, uv kept the existing pins.
 - README: the release badge follows the latest GitHub release; the "What's new" section
@@ -16,6 +30,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Docs: the overview lists the 1.2 modules and all 17 CLI commands; SECURITY.md names
   1.2.1 as the latest supported version; CONTRIBUTING.md describes the hash-pinned
   install, `make security`, `make lock` and the rules for code that reads untrusted input.
+
+### Security
+
+- **Passphrase-protected signing key.** `tems generate-plugin-keys` encrypts the plugin and
+  installation signing key (PKCS#8, AES-256) with a passphrase from
+  `TEMS_SIGNING_PASSPHRASE` or a prompt. `sign-plugin` and `sign-installation` unlock it
+  the same way. `--no-passphrase` is an explicit opt-out; unencrypted keys still work, with
+  a warning.
 
 ## [1.2.1] - 2026-12-03
 

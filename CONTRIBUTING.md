@@ -71,7 +71,8 @@ CI runs on every pull request and on every push to `main`:
 
 - **Lint:** ruff check and format check.
 - **Security:** bandit, `mypy --strict`, pip-audit, and a check that the lock files are up to date.
-- **Tests:** pytest on Ubuntu and Windows with Python 3.10, 3.11 and 3.12, plus a CLI smoke test.
+- **Tests:** pytest on Ubuntu and Windows with Python 3.10–3.13 and on macOS (3.10, 3.13),
+  plus a CLI smoke test; on macOS, the real `pfctl` parses the generated `pf` rules.
 - **Docs and Docker:** a strict docs build, and a Docker image build with a smoke test.
 
 All checks must pass before merge.
@@ -93,7 +94,8 @@ extra review:
    never weaken the autouse guard.
 3. **No shell.** Commands are argument lists passed to `subprocess.run` without
    `shell=True`. Validate any value that ends up in a command.
-4. **Reversible.** A new network restriction must be removable by `tems restore`.
+4. **Reversible.** A new network restriction must be removable by `tems restore`, on
+   every platform that has it (Linux, Windows and macOS).
 5. **Fail safe.** Errors become failed `ExecutionResult`s, never exceptions that stop the
    agent. A missing operator answer means "declined".
 
