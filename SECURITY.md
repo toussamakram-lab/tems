@@ -10,7 +10,8 @@ Security fixes are made on the latest 1.x release.
 
 | Version | Supported |
 |---|---|
-| 1.2.x (latest) | Yes |
+| 1.2.x (latest: 1.2.1) | Yes |
+| 1.0.x – 1.1.x | No: upgrade to 1.2.x |
 | < 1.0 | No |
 
 ## Reporting a vulnerability
@@ -109,6 +110,12 @@ The 1.0.1 security audit added the following; each item has a regression test in
 | Dependencies | Universal lock files with SHA-256 of every file; `--require-hashes` installs in CI and Docker; CI fails on stale locks |
 | Parsers | Property-based fuzzing (Hypothesis) of every untrusted-input parser |
 | Dashboard | Token login (constant-time, HttpOnly/SameSite=Strict cookie) beyond localhost; optional TLS |
+
+## Fixed in 1.2.1
+
+| Area | Fix |
+|---|---|
+| STIX parser | A valid STIX bundle without `objects` raised an unexpected `AttributeError`, which stopped `tems run --stix` at startup. Such a bundle now loads as an empty feed. Found by fuzzing; covered by `test_stix_bundle_without_objects_does_not_crash` |
 
 ## Known limitations
 

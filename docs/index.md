@@ -96,7 +96,12 @@ A burst of outbound traffic:
 | Service host | `tems.winservice`, `deploy/` | systemd units, Windows service host and installer |
 | UI | `tems.ui` | Live dashboard, red anomaly panels, explanation tables, Y/N prompt |
 | Audit log | `tems.logger` | Append-only, hash-chained JSONL with tamper detection |
-| CLI | `tems.cli` | `run`, `train`, `sync`, `dashboard`, `report`, `generate-key`, `generate-keys`, `decrypt-evidence`, `restore`, `verify-log`, `validate-config`, `plugins` |
+| Forward-secure MACs | `tems.fsmac` | Per-entry MACs with one-way key evolution; the starting key K0 is kept off the device |
+| Plugin signing | `tems.signing` | Ed25519 signatures for `--plugin-dir` plugins (`TEMS_PLUGIN_PUBKEY`) |
+| Installation integrity | `tems.integrity` | Signed hash manifest of every installed file, bytecode included (`TEMS_INTEGRITY_PUBKEY`) |
+| Watchdog | `tems.watchdog` | `tems run --watchdog`: restarts the agent if it is killed or crashes |
+| Safe I/O | `tems.safeio`, `tems.sanitize` | Size- and depth-limited reads of untrusted files; untrusted text has control, ANSI and bidirectional characters escaped before display |
+| CLI | `tems.cli` | `run`, `train`, `sync`, `dashboard`, `report`, `generate-key`, `generate-keys`, `generate-plugin-keys`, `sign-plugin`, `sign-installation`, `verify-installation`, `init-audit-mac`, `decrypt-evidence`, `restore`, `verify-log`, `validate-config`, `plugins` |
 
 ### Who authorizes an action?
 
@@ -127,6 +132,14 @@ OK tems_audit.jsonl: 42 entries, chain intact
 Entries carry sequence numbers, so a forwarder only has to send entries after the last
 acknowledged one when connectivity returns.
 
+The hash chain detects edits, but an attacker who can write the file could rebuild the
+whole chain. With **forward-secure MACs** (`tems init-audit-mac`), each entry is also
+authenticated with a key that evolves one way, and the starting key K0 is kept off the
+device. An attacker who takes over the device cannot forge or delete entries written
+before the takeover. An auditor holding K0 checks the log with
+`tems verify-log --mac-key`. See
+[Forward-secure audit log](quickstart.md#forward-secure-audit-log-unforgeable-history).
+
 ---
 
 ## Design principles
@@ -136,6 +149,9 @@ acknowledged one when connectivity returns.
   isolation always keeps loopback and an optional allow-list; `tems restore` undoes it.
 - **Human in the loop.** Disruptive rules can require operator confirmation; no answer means no.
 - **Explain everything.** Every alert carries the factors behind it, in operator terms.
+- **Self-protecting.** TEMS can refuse unsigned plugins and modified installed files, restart
+  the agent if it is killed, and keep an audit history that cannot be rewritten after a compromise.
+  See the [threat model](threat_model.md).
 - **Extensible.** Collectors and detectors are plugins. See [Writing plugins](plugins.md).
 - **Testable.** Seeded synthetic data and a mocked executor make the whole pipeline testable
   on any laptop or CI runner without touching the host.
@@ -144,3 +160,4 @@ acknowledged one when connectivity returns.
 
 - [Quick start](quickstart.md): install, run the demo, configure policies.
 - [Writing plugins](plugins.md): add your own telemetry sources and detection models.
+- [Threat model](threat_model.md): what TEMS defends against, and how.
