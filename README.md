@@ -26,11 +26,18 @@
 
 ---
 
-> ### What's new in v1.2.1
+> ### What's new in v1.3.0
+>
+> - **Works fully offline.** The Commander's Dashboard no longer loads anything from the
+>   internet, and its Content-Security-Policy allows only its own style and script.
+> - **macOS response.** Network isolation (`pf`) and throttling (dummynet) on macOS, undone
+>   by `tems restore`.
+> - **Passphrase-protected signing key.** `tems generate-plugin-keys` encrypts the plugin
+>   and installation signing key; set `TEMS_SIGNING_PASSPHRASE` or answer the prompt.
+> - **Wider CI.** Python 3.10–3.13 on Linux and Windows, plus macOS, where the real `pfctl`
+>   checks the generated rules. The docs are built with Zensical.
 >
 > **Fixed in 1.2.1:** the STIX parser no longer crashes on a bundle without `objects`.
-> Fuzzing found the bug, and a regression test now covers it. CI passes on Linux and
-> Windows for Python 3.10, 3.11 and 3.12.
 >
 > **New in the 1.2 line: TEMS protects its own code and history.**
 >

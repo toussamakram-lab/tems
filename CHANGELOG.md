@@ -7,6 +7,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-03
+
+TEMS now works fully offline, contains threats on macOS too, and protects its signing
+key with a passphrase. CI covers Python 3.10–3.13 on Linux, Windows and macOS.
+
 ### Added
 
 - **macOS response.** `isolate_network` loads `pf` rules into the `com.apple/tems.isolate`
@@ -94,6 +99,7 @@ TEMS now protects its own code and history.
 
 Releases before 1.2.0 (1.0.x and 1.1.x) are no longer supported; see [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/toussamakram-lab/tems/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/toussamakram-lab/tems/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/toussamakram-lab/tems/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/toussamakram-lab/tems/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/toussamakram-lab/tems/releases/tag/v1.2.0
