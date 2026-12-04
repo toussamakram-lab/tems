@@ -4,7 +4,7 @@ This document states what TEMS protects, against whom, how, and where its protec
 **ends**. Security is a property of a whole system: TEMS is one layer of defence in
 depth, not a guarantee that a device cannot be compromised.
 
-This version describes **TEMS 1.4.0**. Section 9 lists what changed between releases.
+This version describes **TEMS 1.5.0**. Section 9 lists what changed between releases.
 
 Every mitigation below is backed by code and, where it can be automated, by tests
 (`tests/test_hardening.py`, `tests/test_fuzz.py`). CI also runs `bandit`,
@@ -177,7 +177,7 @@ physical security of the device. TEMS assumes these are protected by other means
 
 | TEMS version | Changes to this threat model |
 |---|---|
-| Unreleased | Process ancestry (`ancestor_name`) closes the "server -> cmd -> powershell" gap. Persistence telemetry (autostart locations) and discovery-burst detection added, with new denial-of-service rows (planted files, launch flood hiding an attack: lost launches are now reported) and a residual risk for unwatched persistence. Ancestry is read with start-time checks, so a reused PID never lends its name. |
+| 1.5.0 | Process ancestry (`ancestor_name`) closes the "server -> cmd -> powershell" gap. Persistence telemetry (autostart locations) and discovery-burst detection added, with new denial-of-service rows (planted files, launch flood hiding an attack: lost launches are now reported) and a residual risk for unwatched persistence. Ancestry is read with start-time checks, so a reused PID never lends its name. |
 | 1.4.0 | Renamed tools (file-name, SHA-256 and masquerade checks) and short-lived processes (50 ms PID watcher, measured to catch processes living 80 ms or more) narrow the evasion residual risk. Executables are hashed only if they are regular files under 64 MiB, opened non-blocking, so a planted FIFO cannot stall the agent. Behavior detection: new denial-of-service rows (flood hiding an attack, process churn, slow rules), PID-reuse protection for `kill_process`, command lines neutralised, and a residual risk for rule evasion. |
 | 1.3.0 | Signing keys are passphrase-protected (residual risk narrowed to weak passphrases). The dashboard loads nothing from outside (new denial-of-service row). macOS joins the platforms, with `pf` isolation and dummynet throttling. |
 | 1.2.1 | Denial of service: a STIX bundle without `objects` raised an unhandled `AttributeError` and stopped `tems run --stix` at start-up (T4). Fixed, with a regression test. No other threat, mitigation or residual risk changed. |

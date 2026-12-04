@@ -7,6 +7,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-04
+
+TEMS now sees how an attacker stays and looks around: changes to autostart locations
+(persistence), the full ancestry of each process, and bursts of reconnaissance commands.
+Verified on a live Windows host with no false positives.
+
 ### Added
 
 - **Persistence telemetry and detection** (`tems.autostart`): the system collector scans
@@ -161,7 +167,8 @@ TEMS now protects its own code and history.
 
 Releases before 1.2.0 (1.0.x and 1.1.x) are no longer supported; see [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/toussamakram-lab/tems/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/toussamakram-lab/tems/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/toussamakram-lab/tems/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/toussamakram-lab/tems/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/toussamakram-lab/tems/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/toussamakram-lab/tems/compare/v1.2.0...v1.2.1

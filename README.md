@@ -26,7 +26,21 @@
 
 ---
 
-> ### What's new in v1.4.0: behavior detection
+> ### What's new in v1.5.0: persistence, ancestry and reconnaissance
+>
+> - **Persistence detection.** New or changed autostart entries are reported with their
+>   ATT&CK technique: Run keys, services, scheduled tasks and Startup folders on Windows;
+>   cron, systemd and `ld.so.preload` on Linux; LaunchAgents on macOS; SSH keys and shell
+>   profiles. `tems list-autostarts` shows what is watched; `--watch-path` adds your own.
+> - **Process ancestry.** Each launch carries its chain of ancestors, so a web server that
+>   starts PowerShell *through* `cmd.exe` is still caught (`ancestor_name` in rules).
+> - **Reconnaissance bursts.** One program running 4+ discovery commands (`whoami`,
+>   `ipconfig`, `net`, `systeminfo`...) within 2 minutes is reported, even when each runs in
+>   its own `cmd /c`, as C2 implants do.
+> - **No silent telemetry loss.** A flood of process launches that overflows the buffer is
+>   itself reported.
+>
+> **In 1.4.0: behavior detection**
 >
 > - **Process-launch rules.** 19 default rules (`config/behavior_rules.yaml`), each with a
 >   severity and an ATT&CK technique: encoded PowerShell, download cradles, credential
@@ -41,16 +55,8 @@
 > - **Safer response.** `kill_process` targets the detected process and refuses a reused
 >   PID. The policy's `behavior` section maps severity to action, with operator confirmation.
 >
-> **In 1.3.0:**
->
-> - **Works fully offline.** The Commander's Dashboard no longer loads anything from the
->   internet, and its Content-Security-Policy allows only its own style and script.
-> - **macOS response.** Network isolation (`pf`) and throttling (dummynet) on macOS, undone
->   by `tems restore`.
-> - **Passphrase-protected signing key.** `tems generate-plugin-keys` encrypts the plugin
->   and installation signing key; set `TEMS_SIGNING_PASSPHRASE` or answer the prompt.
-> - **Wider CI.** Python 3.10–3.13 on Linux and Windows, plus macOS, where the real `pfctl`
->   checks the generated rules. The docs are built with Zensical.
+> **In 1.3.0:** a fully offline dashboard, macOS network response (`pf`, dummynet), a
+> passphrase-protected signing key, and CI on Python 3.10–3.13 for Linux, Windows and macOS.
 >
 > **Fixed in 1.2.1:** the STIX parser no longer crashes on a bundle without `objects`.
 >

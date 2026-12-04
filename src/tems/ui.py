@@ -344,7 +344,7 @@ class RichConsoleUI:
         table.add_column("Process")
         table.add_column("Details")
         for f in explanation.behavior_findings:
-            who = clean(f.process or "?", 80)
+            who = clean(f.process or ("-" if f.pid is None else "?"), 80)
             if f.pid is not None:
                 who += f" ({f.pid})"
             for name in (f.parent, *f.ancestors)[: 1 + 4] if f.parent else ():

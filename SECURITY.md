@@ -10,8 +10,8 @@ Security fixes are made on the latest 1.x release.
 
 | Version | Supported |
 |---|---|
-| 1.4.x (latest: 1.4.0) | Yes |
-| 1.0.x – 1.3.x | No: upgrade to 1.4.x |
+| 1.5.x (latest: 1.5.0) | Yes |
+| 1.0.x – 1.4.x | No: upgrade to 1.5.x |
 | < 1.0 | No |
 
 ## Reporting a vulnerability
