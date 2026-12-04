@@ -58,6 +58,25 @@ class ProcessEvent:
     create_time: float | None = None
     #: SHA-256 of the executable, if it could be read: matches a tool however it is renamed.
     sha256: str | None = None
+    #: Names of the parent's own ancestors, nearest first (grandparent, great-grandparent...).
+    ancestors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AutostartChange:
+    """A change to a place programs use to start automatically (persistence telemetry).
+
+    ``kind`` is ``added``, ``modified`` or ``removed``; ``category`` names the
+    kind of location (``run-key``, ``service``, ``cron``, ``ssh-keys``... see
+    :data:`tems.autostart.CATEGORIES`); ``location`` is the file path or
+    registry value; ``detail`` is the registry data or the program a new
+    service runs. Text fields are attacker-controlled and sanitised.
+    """
+
+    kind: str
+    category: str
+    location: str
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,6 +103,10 @@ class Sample:
             behavior rules. Not seen by the detector.
         listeners: Listening TCP ports, for new-listener detection. Not seen by
             the detector.
+        autostart_changes: Changes to autostart locations since the previous
+            scan, for persistence detection. Not seen by the detector.
+        launches_lost: Process launches dropped since the previous sample
+            because more started than the collector could buffer.
     """
 
     timestamp: float
@@ -92,6 +115,8 @@ class Sample:
     top_process: str | None = None
     processes_started: tuple[ProcessEvent, ...] = ()
     listeners: tuple[Listener, ...] = ()
+    autostart_changes: tuple[AutostartChange, ...] = ()
+    launches_lost: int = 0
 
     @property
     def remote_ips(self) -> list[str]:

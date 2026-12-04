@@ -22,6 +22,23 @@ and SHA-256 indicators from the threat intel (blocklist lines, STIX
 **masquerade** check reports a well-known system process name (``svchost``,
 ``lsass``, ``sshd``...) running from outside its usual directory.
 
+**Process ancestry.** Each launch carries the names of its parent's own
+ancestors, so ``ancestor_name`` catches a web server that starts PowerShell
+*through* ``cmd.exe``, which a parent-only check misses.
+
+**Persistence.** Changes to autostart locations (Run keys, services,
+scheduled tasks, Startup folders, cron, systemd, LaunchAgents, SSH
+authorized keys, shell profiles; see :mod:`tems.autostart`) are reported with
+their ATT&CK technique.
+
+**Discovery bursts.** One parent running many different reconnaissance
+commands in a short time (``whoami``, ``ipconfig``, ``net``, ``systeminfo``...)
+is reported, although each command alone is harmless.
+
+**Lost telemetry.** If more processes start than the collector can buffer,
+the loss itself is reported: a flood of launches must not hide the one that
+matters.
+
 **Beaconing.** Implants call home on a timer. For every (process, remote IP)
 pair, the times at which a connection *appears* are recorded; when enough of
 them are evenly spaced (low jitter), the pair is reported as beaconing. This
@@ -46,7 +63,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from tems.collector import Listener, ProcessEvent, Sample
+from tems.autostart import CATEGORIES
+from tems.collector import AutostartChange, Listener, ProcessEvent, Sample
 from tems.explainer import Explanation
 from tems.intel import FileHashIndicator, normalize_sha256
 from tems.sanitize import clean
@@ -59,6 +77,8 @@ MAX_RULES_BYTES = 512 * 1024
 MAX_REGEX_LENGTH = 300
 #: At most this many (process, IP) pairs are tracked for beaconing (oldest evicted).
 MAX_BEACON_KEYS = 4096
+#: At most this many parents are tracked for discovery bursts (oldest evicted).
+MAX_DISCOVERY_KEYS = 1024
 _TECHNIQUE_ID = re.compile(r"^T\d{4}(\.\d{3})?$")
 
 
@@ -113,15 +133,20 @@ class BehaviorFinding:
     ip: str | None = None
     port: int | None = None
     detail: str = ""
+    #: The parent's ancestors, nearest first.
+    ancestors: tuple[str, ...] = ()
 
     def describe(self) -> str:
         """One line for the operator, e.g. ``"Shell started by a web server: sh (pid 42)..."``."""
+        if self.process is None and self.pid is None:
+            # Not about a process (persistence, lost telemetry): just the facts.
+            return f"{self.title}: {self.detail}" if self.detail else self.title
         who = self.process or "?"
         if self.pid is not None:
             who += f" (pid {self.pid})"
         parts = [f"{self.title}: {who}"]
         if self.parent:
-            parts.append(f"started by {self.parent}")
+            parts.append(f"started by {' < '.join((self.parent, *self.ancestors))}")
         if self.detail:
             parts.append(self.detail)
         elif self.cmdline:
@@ -141,6 +166,8 @@ class MatchModel(_Strict):
 
     name: list[str] = Field(default_factory=list)
     parent_name: list[str] = Field(default_factory=list)
+    #: The parent or any recorded ancestor (up to 5 levels up).
+    ancestor_name: list[str] = Field(default_factory=list)
     path_contains: list[str] = Field(default_factory=list)
     cmdline_contains: list[str] = Field(default_factory=list)
     cmdline_regex: str | None = None
@@ -174,8 +201,8 @@ class MatchModel(_Strict):
     @model_validator(mode="after")
     def _not_empty(self) -> MatchModel:
         if not any(
-            (self.name, self.parent_name, self.path_contains, self.cmdline_contains,
-             self.cmdline_regex, self.user, self.sha256)
+            (self.name, self.parent_name, self.ancestor_name, self.path_contains,
+             self.cmdline_contains, self.cmdline_regex, self.user, self.sha256)
         ):  # fmt: skip
             raise ValueError("a rule needs at least one match condition")
         return self
@@ -233,6 +260,56 @@ class BeaconingModel(_Strict):
     max_period_seconds: float = Field(3600.0, gt=0.0)
 
 
+#: Default reconnaissance commands for discovery bursts.
+DISCOVERY_NAMES = (
+    "whoami", "hostname", "ipconfig", "ifconfig", "systeminfo", "net", "net1", "nltest",
+    "quser", "qwinsta", "tasklist", "netstat", "arp", "route", "nslookup", "dsquery",
+    "cmdkey", "klist", "id", "getent", "uname", "who", "wmic",
+)  # fmt: skip
+
+
+class PersistenceModel(_Strict):
+    """``persistence``: changes to autostart locations (see :mod:`tems.autostart`)."""
+
+    enabled: bool = True
+    severity: Severity = Severity.HIGH
+    #: Severity per category (``run-key``, ``service``, ``shell-profile``...).
+    category_severity: dict[str, Severity] = Field(default_factory=dict)
+    #: Changes whose location contains one of these (case-insensitive) are ignored.
+    ignore: list[str] = Field(default_factory=list)
+    #: Also report modified entries (not only new ones).
+    report_modified: bool = True
+
+    @field_validator("category_severity")
+    @classmethod
+    def _categories(cls, value: dict[str, Severity]) -> dict[str, Severity]:
+        unknown = sorted(set(value) - set(CATEGORIES))
+        if unknown:
+            raise ValueError(
+                f"unknown categor{'ies' if len(unknown) > 1 else 'y'} {', '.join(unknown)} "
+                f"(known: {', '.join(CATEGORIES)})"
+            )
+        return value
+
+
+class DiscoveryModel(_Strict):
+    """``discovery_burst``: one parent running many reconnaissance commands quickly."""
+
+    enabled: bool = True
+    severity: Severity = Severity.MEDIUM
+    #: Different commands needed within the window.
+    min_distinct: int = Field(4, ge=2, le=50)
+    window_seconds: float = Field(120.0, gt=0.0, le=3600.0)
+    names: list[str] = Field(default_factory=lambda: list(DISCOVERY_NAMES))
+
+
+class LostLaunchesModel(_Strict):
+    """``lost_launches``: report process launches dropped by the collector."""
+
+    enabled: bool = True
+    severity: Severity = Severity.MEDIUM
+
+
 class RulesFileModel(_Strict):
     """The whole behavior rules document."""
 
@@ -240,6 +317,9 @@ class RulesFileModel(_Strict):
     new_listener: NewListenerModel = Field(default_factory=NewListenerModel)
     beaconing: BeaconingModel = Field(default_factory=BeaconingModel)
     masquerade: MasqueradeModel = Field(default_factory=MasqueradeModel)
+    persistence: PersistenceModel = Field(default_factory=PersistenceModel)
+    discovery_burst: DiscoveryModel = Field(default_factory=DiscoveryModel)
+    lost_launches: LostLaunchesModel = Field(default_factory=LostLaunchesModel)
     rules: list[RuleModel] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -257,7 +337,8 @@ def _format_errors(exc: ValidationError, source: str) -> str:
     known = sorted(
         set(MatchModel.model_fields) | set(RuleModel.model_fields)
         | set(RulesFileModel.model_fields) | set(BeaconingModel.model_fields)
-        | set(MasqueradeModel.model_fields)
+        | set(MasqueradeModel.model_fields) | set(PersistenceModel.model_fields)
+        | set(DiscoveryModel.model_fields)
     )  # fmt: skip
     lines = []
     for error in exc.errors():
@@ -313,6 +394,7 @@ class BehaviorRule:
     cmdline_regex: re.Pattern[str] | None
     users: frozenset[str]
     hashes: frozenset[str] = frozenset()
+    ancestors: frozenset[str] = frozenset()
 
     @classmethod
     def from_model(cls, model: RuleModel) -> BehaviorRule:
@@ -331,6 +413,7 @@ class BehaviorRule:
             cmdline_regex=re.compile(m.cmdline_regex, re.IGNORECASE) if m.cmdline_regex else None,
             users=frozenset(u.lower() for u in m.user),
             hashes=frozenset(m.sha256),
+            ancestors=frozenset(_norm_name(n) for n in m.ancestor_name),
         )
 
     def matches(self, event: ProcessEvent) -> bool:
@@ -342,6 +425,10 @@ class BehaviorRule:
         if self.hashes and (event.sha256 or "") not in self.hashes:
             return False
         if self.parents and _norm_name(event.parent_name) not in self.parents:
+            return False
+        if self.ancestors and not any(
+            _norm_name(n) in self.ancestors for n in (event.parent_name, *event.ancestors)
+        ):
             return False
         if self.paths:
             exe = _norm_path(event.exe)
@@ -370,7 +457,83 @@ class BehaviorRule:
             create_time=event.create_time,
             parent=event.parent_name,
             cmdline=event.cmdline,
+            ancestors=event.ancestors,
         )
+
+
+# -- discovery bursts -------------------------------------------------------------------
+
+#: Command interpreters that commands are often run *through*.
+_SHELLS = frozenset(
+    {"cmd", "powershell", "pwsh", "sh", "bash", "dash", "zsh", "ksh", "ash", "busybox"}
+)
+
+
+class DiscoveryTracker:
+    """Finds a parent process running many different reconnaissance commands quickly.
+
+    Launches are grouped by parent (PID and name). C2 implants and web shells
+    usually run each command in a fresh shell (``cmd /c whoami``, ``sh -c id``),
+    so when the parent is a shell, launches are grouped by the first process
+    above it that is not a shell instead. When ``min_distinct`` different
+    commands from :attr:`DiscoveryModel.names` start within ``window_seconds``,
+    one finding is reported for that group; the window then starts again.
+    Memory is bounded by :data:`MAX_DISCOVERY_KEYS`.
+    """
+
+    def __init__(self, settings: DiscoveryModel) -> None:
+        """Track nothing yet."""
+        self.settings = settings
+        self._names = frozenset(_norm_name(n) for n in settings.names)
+        self._seen: OrderedDict[tuple[str, str], deque[tuple[float, str]]] = OrderedDict()
+
+    def update(self, sample: Sample) -> list[BehaviorFinding]:
+        """Record ``sample``'s launches; return groups that crossed the threshold."""
+        s = self.settings
+        findings: list[BehaviorFinding] = []
+        for event in sample.processes_started:
+            name = _norm_name(event.name)
+            if name not in self._names and _exe_name(event.exe) not in self._names:
+                continue
+            chain = tuple(n for n in (event.parent_name, *event.ancestors) if n)
+            owner = next((i for i, n in enumerate(chain) if _norm_name(n) not in _SHELLS), None)
+            process: str | None
+            pid: int | None
+            if chain and owner is not None and owner > 0:
+                # Run through shell(s): group by the program that started them.
+                key = ("via", _norm_name(chain[owner]))
+                process, pid, above = chain[owner], None, chain[owner + 1 :]
+                via = f" via {_norm_name(chain[0])}"
+            else:
+                key = (str(event.ppid or 0), _norm_name(event.parent_name))
+                process, pid, above = event.parent_name, event.ppid, event.ancestors
+                via = ""
+            when = event.create_time if event.create_time is not None else sample.timestamp
+            seen = self._seen.pop(key, None) or deque(maxlen=4 * s.min_distinct)
+            seen.append((when, name))
+            while seen and seen[0][0] < when - s.window_seconds:
+                seen.popleft()
+            distinct = list(dict.fromkeys(n for _, n in seen))
+            if len(distinct) >= s.min_distinct:
+                seen.clear()  # report once per burst
+                findings.append(
+                    BehaviorFinding(
+                        rule_id="discovery-burst",
+                        title="Burst of reconnaissance commands",
+                        severity=s.severity.value,
+                        mitre_id="T1082",
+                        mitre_name="System Information Discovery",
+                        process=process,
+                        pid=pid,
+                        parent=above[0] if above else None,
+                        ancestors=tuple(above[1:]),
+                        detail=f"ran {', '.join(distinct)}{via} within {s.window_seconds:g}s",
+                    )
+                )
+            self._seen[key] = seen
+            if len(self._seen) > MAX_DISCOVERY_KEYS:
+                self._seen.popitem(last=False)
+        return findings
 
 
 # -- beaconing --------------------------------------------------------------------------
@@ -456,9 +619,17 @@ class BehaviorEngine:
         source: str = "built-in",
         masquerade: MasqueradeModel | None = None,
         bad_hashes: Mapping[str, FileHashIndicator] | None = None,
+        persistence: PersistenceModel | None = None,
+        discovery: DiscoveryModel | None = None,
+        lost_launches: LostLaunchesModel | None = None,
     ) -> None:
         """Start with no known listeners; the first sample defines them."""
         self.rules = tuple(rules)
+        self.persistence = persistence or PersistenceModel()
+        self._persistence_ignore = tuple(_norm_path(i) for i in self.persistence.ignore if i)
+        self.discovery = discovery or DiscoveryModel()
+        self.discoveries = DiscoveryTracker(self.discovery)
+        self.lost_launches = lost_launches or LostLaunchesModel()
         self.new_listener = new_listener or NewListenerModel()
         self.beaconing = beaconing or BeaconingModel()
         self.masquerade = masquerade or MasqueradeModel()
@@ -494,6 +665,9 @@ class BehaviorEngine:
             model.beaconing,
             source,
             model.masquerade,
+            persistence=model.persistence,
+            discovery=model.discovery_burst,
+            lost_launches=model.lost_launches,
         )
 
     @classmethod
@@ -533,8 +707,49 @@ class BehaviorEngine:
         findings += self._new_listeners(sample)
         if self.beaconing.enabled:
             findings += self.beacons.update(sample)
+        if self.discovery.enabled:
+            findings += self.discoveries.update(sample)
+        if self.persistence.enabled:
+            findings += [
+                f for c in sample.autostart_changes if (f := self._persistence(c)) is not None
+            ]
+        if self.lost_launches.enabled and sample.launches_lost > 0:
+            findings.append(
+                BehaviorFinding(
+                    rule_id="lost-launches",
+                    title="Process launches lost (telemetry overflow)",
+                    severity=self.lost_launches.severity.value,
+                    detail=(
+                        f"{sample.launches_lost} launch events dropped: more processes "
+                        "started than the collector can buffer between two samples"
+                    ),
+                )
+            )
         findings.sort(key=lambda f: -Severity(f.severity).rank)
         return findings
+
+    def _persistence(self, change: AutostartChange) -> BehaviorFinding | None:
+        if change.kind == "removed" or (
+            change.kind == "modified" and not self.persistence.report_modified
+        ):
+            return None
+        location = _norm_path(change.location)
+        if any(i in location for i in self._persistence_ignore):
+            return None
+        category = CATEGORIES.get(change.category, CATEGORIES["custom"])
+        severity = self.persistence.category_severity.get(
+            change.category, self.persistence.severity
+        )
+        what = "added" if change.kind == "added" else "changed"
+        detail = f"{change.location}" + (f" = {change.detail}" if change.detail else "")
+        return BehaviorFinding(
+            rule_id=f"persistence-{change.category}",
+            title=f"Autostart {what}: {category.title}",
+            severity=severity.value,
+            mitre_id=category.mitre_id,
+            mitre_name=category.mitre_name,
+            detail=clean(detail, 400),
+        )
 
     def _known_bad(self, event: ProcessEvent) -> list[BehaviorFinding]:
         indicator = self.bad_hashes.get(event.sha256 or "")
@@ -551,6 +766,7 @@ class BehaviorEngine:
                 pid=event.pid,
                 create_time=event.create_time,
                 parent=event.parent_name,
+                ancestors=event.ancestors,
                 cmdline=event.cmdline,
                 detail=(
                     f"SHA-256 {indicator.sha256[:16]}... matches {indicator.source}"
@@ -581,6 +797,7 @@ class BehaviorEngine:
                 pid=event.pid,
                 create_time=event.create_time,
                 parent=event.parent_name,
+                ancestors=event.ancestors,
                 cmdline=event.cmdline,
                 detail=f"runs from {clean(event.exe, 200)}",
             )

@@ -2,6 +2,8 @@
 #
 # Every condition listed under `match` must hold; a list means "any of these".
 #   name / parent_name   process name, case-insensitive, ".exe" optional
+#   ancestor_name        the parent or any process above it (up to 5 levels), so
+#                        "w3wp -> cmd -> powershell" still shows the web server
 #   path_contains        part of the executable's path ("/" or "\" both work)
 #   cmdline_contains     part of the command line, case-insensitive
 #   cmdline_regex        Python regular expression, case-insensitive (max 300 chars)
@@ -63,16 +65,51 @@ masquerade:
     systemd: [/usr/lib/systemd/, /lib/systemd/, /usr/bin/]
     launchd: [/sbin/]
 
+# Changes to the places programs use to start automatically: Run/RunOnce and Winlogon
+# registry values, new services, scheduled tasks, Startup folders, cron, systemd units,
+# init scripts, LaunchAgents/Daemons, SSH authorized keys, shell profiles, ld.so.preload.
+# The system collector scans them every 10 s (--autostart-interval); add your own with
+# --watch-path. New and changed entries are reported (removals are only logged).
+persistence:
+  enabled: true
+  severity: high
+  report_modified: true
+  category_severity:
+    shell-profile: medium     # users edit their own .bashrc
+    custom: medium
+  # Locations to ignore (part of the path or registry value, case-insensitive), e.g. an
+  # updater that rewrites its own scheduled task:
+  ignore: []
+  #  - '\Tasks\Microsoft\Windows\'
+
+# One parent running many different reconnaissance commands in a short time, e.g. an
+# intruder's first minute on a host: whoami, hostname, ipconfig, net user, systeminfo.
+# Commands run through a fresh shell each (cmd /c whoami, as C2 implants and web shells
+# do) are grouped by the program above the shell. Very fast tools (whoami, hostname:
+# ~30 ms on Windows) are often missed at the default --launch-interval 0.05; use 0.02
+# where this matters.
+discovery_burst:
+  enabled: true
+  severity: medium
+  min_distinct: 4
+  window_seconds: 120
+
+# More processes started between two samples than the collector can buffer: the loss
+# of telemetry is itself reported, so a flood of launches cannot hide an attack.
+lost_launches:
+  enabled: true
+  severity: medium
+
 rules:
   # -- initial access / execution ---------------------------------------------
   - id: server-spawned-shell
     title: Shell started by a server process
-    description: A web, database or mail server starting a shell is the classic sign of a web shell or an exploited service.
+    description: A web, database or mail server starting a shell (directly or through another shell) is the classic sign of a web shell or an exploited service.
     severity: high
     mitre_id: T1505.003
     mitre_name: "Server Software Component: Web Shell"
     match:
-      parent_name: [nginx, apache2, httpd, lighttpd, w3wp, php-fpm, php-cgi, tomcat, tomcat9,
+      ancestor_name: [nginx, apache2, httpd, lighttpd, w3wp, php-fpm, php-cgi, tomcat, tomcat9,
                     mysqld, postgres, sqlservr, mongod, redis-server, exim4, postfix, sendmail]
       name: [sh, bash, dash, zsh, ksh, cmd, powershell, pwsh]
 
@@ -83,7 +120,7 @@ rules:
     mitre_id: T1204.002
     mitre_name: "User Execution: Malicious File"
     match:
-      parent_name: [winword, excel, powerpnt, outlook, msaccess, mspub, onenote, visio, acrord32]
+      ancestor_name: [winword, excel, powerpnt, outlook, msaccess, mspub, onenote, visio, acrord32]
       name: [cmd, powershell, pwsh, wscript, cscript, mshta, rundll32, regsvr32, certutil, bitsadmin]
 
   - id: encoded-powershell

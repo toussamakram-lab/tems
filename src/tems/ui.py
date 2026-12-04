@@ -347,8 +347,8 @@ class RichConsoleUI:
             who = clean(f.process or "?", 80)
             if f.pid is not None:
                 who += f" ({f.pid})"
-            if f.parent:
-                who += f" < {clean(f.parent, 80)}"
+            for name in (f.parent, *f.ancestors)[: 1 + 4] if f.parent else ():
+                who += f" < {clean(name, 80)}"
             colour = colours.get(f.severity, "red")
             table.add_row(
                 f"[{colour}]{esc(f.severity.upper())}[/]",

@@ -7,6 +7,33 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Persistence telemetry and detection** (`tems.autostart`): the system collector scans
+  autostart locations every 10 s (`--autostart-interval`) and reports new or changed
+  entries, each with its ATT&CK technique: Run/RunOnce and Winlogon registry values, new
+  services (Windows' per-user service copies are recognised), scheduled tasks and Startup
+  folders; cron, systemd units, init scripts, XDG autostart and `ld.so.preload`;
+  LaunchAgents/LaunchDaemons; SSH `authorized_keys` and shell profiles. Only metadata is
+  read, bounded and sanitised. `--watch-path` adds locations; `tems list-autostarts` shows
+  what is watched and readable. Rules file section `persistence:` (severity per category,
+  ignore list).
+- **Process ancestry**: each launch carries up to 4 ancestors above its parent (checked by
+  start time, so a reused PID never lends its name), and rules can match `ancestor_name`.
+  The web-shell and Office rules use it, so `w3wp -> cmd -> powershell` is caught.
+- **Discovery bursts**: 4 or more different reconnaissance commands from one process within
+  2 minutes (`discovery_burst:`); commands run through a fresh shell each, as C2 implants
+  do, are grouped by the program above the shell.
+- **Lost telemetry is reported**: launches dropped because the buffer was full raise a
+  `lost-launches` finding (`lost_launches:`).
+
+### Changed
+
+- The launch watcher reads each new process's volatile details first and checks the PID
+  list again at once while new processes keep appearing, so a child started right away
+  by a shell (`cmd /c whoami`) is caught more often.
+- Findings show the full ancestry (`started by cmd.exe < w3wp.exe < ...`).
+
 ## [1.4.0] - 2026-12-03
 
 TEMS now detects attacks by what processes do, not only by statistical anomalies: rules on

@@ -30,6 +30,7 @@ import os
 import stat
 import threading
 from collections import OrderedDict, deque
+from dataclasses import dataclass
 from typing import Any
 
 from tems.collector import ProcessEvent
@@ -49,6 +50,25 @@ MAX_HASH_BYTES = 64 * 1024 * 1024
 MAX_HASH_CACHE = 4096
 #: Process names remembered for parent lookups.
 MAX_NAME_CACHE = 8192
+#: Ancestors recorded above the parent (grandparent, great-grandparent...).
+MAX_ANCESTORS = 4
+#: Start-time tolerance (seconds) when checking that an ancestor is older than its child.
+_START_TOLERANCE = 0.01
+#: PID-list checks per poll while new processes keep appearing (a shell starting a child).
+MAX_ROUNDS = 4
+
+
+@dataclass(frozen=True)
+class _Basic:
+    """What is read from a new process right away, before it can exit."""
+
+    pid: int
+    created: float
+    name: str
+    ppid: int | None
+    exe: str
+    cmdline: str
+    user: str
 
 
 class FileHasher:
@@ -115,10 +135,14 @@ class LaunchWatcher:
         self.interval = interval
         self.hasher = FileHasher() if hash_executables else None
         self.dropped = 0
+        self._dropped_reported = 0
         #: New PIDs that exited before their details could be read.
         self.missed = 0
         self._known: set[int] = set()
         self._names: OrderedDict[int, str | None] = OrderedDict()
+        #: pid -> (start time, parent name, ancestors) of recent launches, for
+        #: children whose parent exits before they are enriched.
+        self._lineage: OrderedDict[int, tuple[float, str | None, tuple[str, ...]]] = OrderedDict()
         self._buffer: deque[ProcessEvent] = deque()
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -154,31 +178,41 @@ class LaunchWatcher:
             count = min(limit, len(self._buffer))
             return tuple(self._buffer.popleft() for _ in range(count))
 
+    def take_dropped(self) -> int:
+        """Launches dropped (buffer full) since the previous call."""
+        with self._lock:
+            fresh = self.dropped - self._dropped_reported
+            self._dropped_reported = self.dropped
+        return fresh
+
     def poll(self, record: bool = True) -> None:
         """List the PIDs; describe and buffer the ones not present at the previous poll.
 
         A PID that disappears and comes back (reused) is a new process. With
         ``record=False`` the current PIDs are only remembered.
+
+        Speed matters more than anything here: ``cmd /c whoami`` starts a
+        child that lives a few tens of milliseconds. So the volatile details
+        (name, parent PID, path, command line, user) of every new PID are read
+        first, and the PID list is checked again at once (up to
+        :data:`MAX_ROUNDS` times) while new processes keep appearing; the slow
+        enrichment (parent and ancestor names, file hash) comes last.
         """
         ps = self._ps
-        current = set(ps.pids())
-        fresh = sorted(current - self._known)
-        self._known = current
-        if not record:
-            return
-        events = []
-        for pid in fresh:
-            try:
-                proc = ps.Process(pid)
-                key = (pid, float(proc.create_time()))
-            except (ps.NoSuchProcess, ps.AccessDenied, ps.ZombieProcess, OSError):
-                self.missed += 1
-                continue
-            event = self._describe(proc, key)
-            if event is None:
-                self.missed += 1
-            else:
-                events.append(event)
+        found: list[_Basic] = []
+        for _ in range(MAX_ROUNDS):
+            current = set(ps.pids())
+            fresh = sorted(current - self._known)
+            self._known = current
+            if not record or not fresh:
+                break
+            for pid in fresh:
+                basic = self._read(pid)
+                if basic is None:
+                    self.missed += 1
+                else:
+                    found.append(basic)
+        events = [self._enrich(basic) for basic in found]
         with self._lock:
             for event in events:
                 if len(self._buffer) >= MAX_BUFFERED:
@@ -186,9 +220,12 @@ class LaunchWatcher:
                     self.dropped += 1
                 self._buffer.append(event)
 
-    def _describe(self, proc: Any, key: tuple[int, float]) -> ProcessEvent | None:
+    def _read(self, pid: int) -> _Basic | None:
+        """The details that vanish when the process exits; None if it already has."""
         ps = self._ps
         try:
+            proc = ps.Process(pid)
+            created = float(proc.create_time())
             with proc.oneshot():
                 name = proc.name()
                 ppid = proc.ppid()
@@ -197,21 +234,85 @@ class LaunchWatcher:
                 user = _optional(proc.username, ps)
         except (ps.NoSuchProcess, ps.AccessDenied, ps.ZombieProcess, OSError):
             return None
-        self._remember(key[0], name)
-        exe_path = exe if isinstance(exe, str) else ""
-        cmdline = " ".join(cmdline_parts) if isinstance(cmdline_parts, list) else ""
+        self._remember(pid, name)
+        return _Basic(
+            pid=pid,
+            created=created,
+            name=name,
+            ppid=ppid,
+            exe=exe if isinstance(exe, str) else "",
+            cmdline=" ".join(cmdline_parts) if isinstance(cmdline_parts, list) else "",
+            user=user if isinstance(user, str) else "",
+        )
+
+    def _enrich(self, basic: _Basic) -> ProcessEvent:
+        """The event for ``basic``, with parent and ancestor names and the file hash."""
+        parent_name = self._name_of(basic.ppid)
+        ancestors = self._ancestors(basic.ppid, basic.created)
+        if ancestors is None:  # the parent already exited: use what was recorded for it
+            ancestors = self._recorded_lineage(basic.ppid, basic.created)
+        self._lineage[basic.pid] = (basic.created, parent_name, ancestors)
+        if len(self._lineage) > MAX_NAME_CACHE:
+            self._lineage.popitem(last=False)
         # Everything here is attacker-controlled: neutralise and cap it.
         return ProcessEvent(
-            pid=key[0],
-            name=clean(name, 128),
-            ppid=ppid,
-            parent_name=self._name_of(ppid),
-            exe=clean(exe_path, 512) or None,
-            cmdline=clean(cmdline, MAX_CMDLINE),
-            user=clean(user, 128) if isinstance(user, str) and user else None,
-            create_time=key[1],
-            sha256=self.hasher.sha256(exe_path) if self.hasher is not None else None,
+            pid=basic.pid,
+            name=clean(basic.name, 128),
+            ppid=basic.ppid,
+            parent_name=parent_name,
+            exe=clean(basic.exe, 512) or None,
+            cmdline=clean(basic.cmdline, MAX_CMDLINE),
+            user=clean(basic.user, 128) or None,
+            create_time=basic.created,
+            sha256=self.hasher.sha256(basic.exe) if self.hasher is not None else None,
+            ancestors=ancestors,
         )
+
+    def _recorded_lineage(self, ppid: int | None, child_started: float) -> tuple[str, ...]:
+        """Ancestors of a child whose parent exited, from the parent's own launch event."""
+        record = self._lineage.get(ppid) if ppid else None
+        if record is None or record[0] > child_started + _START_TOLERANCE:
+            return ()
+        _created, grandparent, above = record
+        return tuple(n for n in (grandparent, *above) if n)[:MAX_ANCESTORS]
+
+    def _ancestors(self, ppid: int | None, child_started: float) -> tuple[str, ...] | None:
+        """Names above the parent, nearest first, while each is older than its child.
+
+        The walk stops at a process that exited or whose start time is later
+        than its child's (its PID was reused), so names are never borrowed
+        from an unrelated process. None means the parent itself is gone.
+        """
+        names: list[str] = []
+        ps = self._ps
+        pid, started, seen = ppid, child_started, {ppid}
+        if not pid:
+            return ()
+        try:
+            parent = ps.Process(pid)
+            started_parent = float(parent.create_time())
+        except ps.NoSuchProcess:
+            return None
+        except (ps.Error, OSError):
+            return ()
+        if started_parent > started + _START_TOLERANCE:
+            return ()  # the parent PID was reused
+        started = started_parent
+        try:
+            for _ in range(MAX_ANCESTORS):
+                pid = parent.ppid()
+                if not pid or pid in seen:
+                    break
+                seen.add(pid)
+                parent = ps.Process(pid)
+                created = float(parent.create_time())
+                if created > started + _START_TOLERANCE:
+                    break
+                names.append(clean(parent.name(), 128))
+                started = created
+        except (ps.Error, OSError):
+            pass
+        return tuple(names)
 
     def _remember(self, pid: int, name: str | None) -> None:
         self._names[pid] = clean(name, 128) if name else None

@@ -756,7 +756,8 @@ def test_cli_run_with_behavior_demo(policy_path, tmp_path, executor_cls):
     assert result.exit_code == 0, result.output
     assert "BEHAVIOR DETECTED" in result.output
     assert (
-        "19 rules from behavior_rules.yaml, masquerading, new listeners, beaconing" in result.output
+        "19 rules from behavior_rules.yaml, masquerading, persistence, discovery bursts, "
+        "new listeners, beaconing" in " ".join(result.output.split())
     )
     log = AuditLog.reader(audit)
     started = next(e for e in log.entries() if e["event"] == "run_started")

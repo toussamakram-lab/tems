@@ -221,7 +221,9 @@ The ML model sees host counters, so a careful attacker who stays "low and slow" 
 hide from it. Behavior detection looks at **what** happens instead, on every sample:
 
 - **Process-launch rules** (`config/behavior_rules.yaml`, 19 by default): a shell started
-  by a web or database server, a script host started by Office, encoded PowerShell,
+  by a web or database server (directly or through another shell: each launch carries its
+  **ancestry**, so `w3wp -> cmd -> powershell` still shows the web server), a script host
+  started by Office, encoded PowerShell,
   `curl ... | sh` and `IEX (...DownloadString(...))` cradles, Mimikatz and LSASS dumps,
   shadow-copy deletion, disabled firewalls and antivirus, cleared event logs, new
   scheduled tasks and Run keys, reverse shells, scanners. Each rule has a severity and an
@@ -231,6 +233,21 @@ hide from it. Behavior detection looks at **what** happens instead, on every sam
 - **Beaconing**: a process that connects to the same IP on a regular timer
   (at least 6 times, jitter at most 15%, every 5 s to 1 h) is reported as C2 traffic,
   however little data it sends.
+- **Persistence**: new or changed autostart entries, each with its ATT&CK technique: Run,
+  RunOnce and Winlogon registry values, new services, scheduled tasks and Startup folders
+  on Windows; cron, systemd units, init scripts, XDG autostart, `ld.so.preload` on Linux;
+  LaunchAgents and LaunchDaemons on macOS; SSH `authorized_keys` and shell profiles on
+  both. The system collector scans them every 10 s (`--autostart-interval`; one scan took
+  about 13 ms on a Windows laptop, around 800 entries, reading only metadata); add your own
+  files or folders with `--watch-path`, and see what is watched (and readable) with
+  `tems list-autostarts`.
+- **Discovery bursts**: one process running 4 or more different reconnaissance commands
+  (`whoami`, `ipconfig`, `net`, `systeminfo`, `tasklist`, `netstat`...) within 2 minutes,
+  the typical first minute of an intruder. Commands run through a fresh shell each
+  (`cmd /c whoami`, as C2 implants and web shells do) are grouped by the program above the
+  shell.
+- **Lost telemetry**: if more processes start than the collector can buffer, the loss
+  itself is reported, so a flood of launches cannot hide the one that matters.
 
 A finding bypasses the ML model, shows a red **BEHAVIOR DETECTED** panel and is answered
 according to the policy's `behavior` section:
@@ -265,9 +282,10 @@ rules:
     mitre_id: T1505.003
     mitre_name: "Server Software Component: Web Shell"
     match:
-      parent_name: [nginx, httpd, w3wp]  # case-insensitive, ".exe" optional
-      name: [sh, bash, cmd, powershell]
-      # also: path_contains, cmdline_contains, cmdline_regex (max 300 chars), user
+      ancestor_name: [nginx, httpd, w3wp]  # the parent or any process above it
+      name: [sh, bash, cmd, powershell]    # case-insensitive, ".exe" optional
+      # also: parent_name, path_contains, cmdline_contains, cmdline_regex (max 300
+      # chars), user, sha256
 ```
 
 **Renamed tools.** Process names are attacker-controlled, so TEMS does not rely on them
@@ -285,9 +303,14 @@ alone:
 **Short-lived processes.** Launches are found by a watcher thread that lists the PIDs
 every 50 ms (`--launch-interval`), independently of `--interval`, and reads each new
 process's details at once. A one-shot command that exits between two samples is still
-reported. Measured on a Windows laptop with 240 processes: 50 ms costs about 0.7% of one
-core and caught every process that lived 80 ms or more; `--launch-interval 0.02` costs
-about 4% and also caught 50 ms processes.
+reported. When new processes appear, the PID list is checked again at once, so a child a
+shell starts right away (`cmd /c whoami`) is caught too. Measured on a Windows laptop with
+240 processes: 50 ms costs about 0.7% of one core and caught every process that lived
+80 ms or more; `--launch-interval 0.02` costs about 4% and also caught 50 ms processes.
+The fastest tools (`hostname`, `whoami` through `cmd /c`, about 30 ms) were seen about half
+the time; a realistic reconnaissance session (`whoami /all`, `ipconfig /all`, `net user`,
+`netstat -ano`, `tasklist /v`, `systeminfo`) was detected as a discovery burst in 3 runs
+out of 3.
 
 What remains: a renamed tool with an unknown hash and no tell-tale command line, and a
 process that exits within a few tens of milliseconds, can still be missed. Keep the ML model and
@@ -881,6 +904,7 @@ tems restore          Remove TEMS network isolation and throttling
 tems verify-log       Check an audit log's hash chain (and MACs with --mac-key)
 tems validate-config  Validate a policy file and show its phases and thresholds
 tems check-behavior-rules  Validate a behavior rules file and list its rules
+tems list-autostarts       Show the autostart locations watched on this host
 tems plugins          List collector and detector plugins
 ```
 
@@ -901,8 +925,10 @@ Common `run` options:
 | `--stix FILE` | – | STIX 2.1 bundle of indicators (repeatable; env `TEMS_STIX`) |
 | `--no-intel` | off | Disable all threat-intel matching |
 | `--behavior-rules FILE` | `config/behavior_rules.yaml` if present | Process-launch rules (env `TEMS_BEHAVIOR_RULES`) |
-| `--no-behavior` | off | Disable behavior detection (rules, new listeners, beaconing) |
+| `--no-behavior` | off | Disable behavior detection (rules, persistence, new listeners, beaconing) |
 | `--launch-interval S` | 0.05 | Seconds between checks for new processes (lower catches shorter ones) |
+| `--autostart-interval S` | 10 | Seconds between scans of autostart locations; 0 turns persistence telemetry off |
+| `--watch-path PATH` | none | Also report new or changed files here (repeatable; folders recursively) |
 | `--behavior-rate R` | 0 | Synthetic only: share of samples with a malicious process launch, plus a beacon |
 | `--watchdog` | off | Supervise the agent and restart it if it is killed |
 | `--ioc-rate R` | 0.25 | Synthetic only: share of attacks that contact a blocklisted IP |

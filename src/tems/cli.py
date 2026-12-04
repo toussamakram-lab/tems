@@ -198,10 +198,18 @@ def _make_collector(
     pcap: Path | None = None,
     pcap_window: float = 1.0,
     launch_interval: float | None = None,
+    autostart_interval: float | None = None,
+    watch_paths: list[Path] | None = None,
 ) -> BaseCollector:
     kwargs: dict[str, object] = {}
-    if name == "system" and launch_interval is not None:
-        kwargs = {"launch_interval": launch_interval}
+    if name == "system":
+        if launch_interval is not None:
+            kwargs["launch_interval"] = launch_interval
+        if autostart_interval is not None:
+            # 0 turns persistence telemetry off.
+            kwargs["autostart_interval"] = autostart_interval or None
+        if watch_paths:
+            kwargs["watch_paths"] = [str(p) for p in watch_paths]
     elif name == "synthetic":
         kwargs = {"seed": seed, "ioc_rate": ioc_rate}  # behavior_rate is set after training
     elif name == "pcap":
@@ -290,6 +298,10 @@ def _describe_behavior(engine: BehaviorEngine | None) -> str | None:
         checks.append(f"{len(engine.bad_hashes)} known-bad file hashes")
     if engine.masquerade.enabled and engine.masquerade.expected:
         checks.append("masquerading")
+    if engine.persistence.enabled:
+        checks.append("persistence")
+    if engine.discovery.enabled:
+        checks.append("discovery bursts")
     if engine.new_listener.enabled:
         checks.append("new listeners")
     if engine.beaconing.enabled:
@@ -523,7 +535,7 @@ def run(
         bool,
         typer.Option(
             "--no-behavior",
-            help="Disable behavior detection (rules, new listeners, beaconing).",
+            help="Disable behavior detection (rules, persistence, new listeners, beaconing).",
             rich_help_panel=PANEL_INTEL,
         ),
     ] = False,
@@ -537,6 +549,27 @@ def run(
             rich_help_panel=PANEL_INTEL,
         ),
     ] = 0.05,
+    autostart_interval: Annotated[
+        float,
+        typer.Option(
+            min=0.0,
+            max=3600.0,
+            help="Seconds between scans of autostart locations (Run keys, services, scheduled "
+            "tasks, cron, systemd, LaunchAgents, SSH keys...) by the system collector; 0 "
+            "turns persistence telemetry off.",
+            rich_help_panel=PANEL_INTEL,
+        ),
+    ] = 10.0,
+    watch_path: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--watch-path",
+            metavar="PATH",
+            help="Also report new or changed files here, like an autostart location "
+            "(repeatable; a directory is watched recursively).",
+            rich_help_panel=PANEL_INTEL,
+        ),
+    ] = None,
     behavior_rate: Annotated[
         float,
         typer.Option(
@@ -629,8 +662,9 @@ def run(
 
     collector_name = _collector_name(collector, synthetic, pcap)
     source = _make_collector(
-        collector_name, seed, ioc_rate, pcap, pcap_window, launch_interval=launch_interval
-    )
+        collector_name, seed, ioc_rate, pcap, pcap_window, launch_interval=launch_interval,
+        autostart_interval=autostart_interval, watch_paths=watch_path,
+    )  # fmt: skip
     factory = _detector_factory(detector, source)
     intel = _load_intel(blocklist, stix, no_intel)
     behavior = _load_behavior(behavior_rules, no_behavior)
@@ -1658,7 +1692,60 @@ def check_behavior_rules(
             else "[yellow]off[/]."
         )
     )
+    ps, db = engine.persistence, engine.discovery
+    overrides = ", ".join(f"{k} {v.value}" for k, v in ps.category_severity.items())
+    console.print(
+        "Persistence: "
+        + (
+            f"on, {ps.severity.value}" + (f" ({esc(overrides)})" if overrides else "")
+            + (f", {len(ps.ignore)} ignored location(s)" if ps.ignore else "") + "."
+            if ps.enabled
+            else "[yellow]off[/]."
+        )
+        + "  Discovery bursts: "
+        + (
+            f"on, {db.severity.value} ({db.min_distinct} of {len(db.names)} commands within "
+            f"{db.window_seconds:g}s)."
+            if db.enabled
+            else "[yellow]off[/]."
+        )
+    )  # fmt: skip
     console.print("[bold green]Behavior rules are valid.[/]")
+
+
+@app.command("list-autostarts")
+def list_autostarts(
+    watch_path: Annotated[
+        list[Path] | None,
+        typer.Option("--watch-path", metavar="PATH", help="Extra path to include (repeatable)."),
+    ] = None,
+) -> None:
+    """Show the autostart locations TEMS watches on this host, and what it can read."""
+    from tems.autostart import CATEGORIES, AutostartWatcher, custom_locations, default_locations
+
+    watcher = AutostartWatcher(default_locations() + custom_locations(watch_path or []))
+    table = Table(title="Autostart locations", box=box.ROUNDED, header_style="bold")
+    table.add_column("Category", style="bold cyan")
+    table.add_column("ATT&CK")
+    table.add_column("Location", overflow="fold")
+    table.add_column("Entries", justify="right", no_wrap=True)
+    unreadable = 0
+    for location, count in watcher.status():
+        category = CATEGORIES.get(location.category, CATEGORIES["custom"])
+        if count is None:
+            unreadable += 1
+        table.add_row(
+            esc(location.category),
+            esc(category.mitre_id or "-"),
+            esc(location.path),
+            "[yellow]not readable[/]" if count is None else str(count),
+        )
+    console.print(table)
+    if unreadable:
+        console.print(
+            f"[yellow]{unreadable} location(s) not readable by this account[/]: run TEMS with "
+            "administrator/root rights to watch them."
+        )
 
 
 @app.command("validate-config")
