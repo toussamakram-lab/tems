@@ -270,46 +270,55 @@ def _read_dir(path: str, recursive: bool) -> Snapshot | None:
     return out
 
 
-def _windows_registry(location: Location) -> Snapshot | None:  # pragma: no cover - Windows only
+if sys.platform == "win32":  # pragma: no cover - Windows only
     import winreg
 
-    hive_name, _, sub = location.path.partition("\\")
-    hive = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}[hive_name]
-    only = {name.lower() for name in location.only}
-    out: Snapshot = {}
-    try:
-        key = winreg.OpenKey(hive, sub, 0, winreg.KEY_READ)
-    except FileNotFoundError:
-        return {}
-    except OSError:
+    def _windows_registry(location: Location) -> Snapshot | None:
+        """Values or sub-keys of a registry key (None: access denied)."""
+        hive_name, _, sub = location.path.partition("\\")
+        hives = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}
+        only = {name.lower() for name in location.only}
+        out: Snapshot = {}
+        try:
+            key = winreg.OpenKey(hives[hive_name], sub, 0, winreg.KEY_READ)
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+        with key:
+            index = 0
+            while len(out) < MAX_ENTRIES_PER_LOCATION:
+                try:
+                    if location.kind == "regvalues":
+                        name, data, _type = winreg.EnumValue(key, index)
+                        if not only or name.lower() in only:
+                            out[f"{location.path}\\{name}"] = str(data)[:MAX_VALUE]
+                    else:
+                        out[f"{location.path}\\{winreg.EnumKey(key, index)}"] = ""
+                except OSError:  # no more items
+                    break
+                index += 1
+        return out
+
+    def _windows_service_image(entry: str) -> str:
+        """The program a Windows service (``HKLM\\...\\Services\\<name>``) runs."""
+        _hive, _, sub = entry.partition("\\")
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as key:
+                value, _type = winreg.QueryValueEx(key, "ImagePath")
+        except OSError:
+            return ""
+        return str(value)[:MAX_VALUE]
+
+else:
+
+    def _windows_registry(location: Location) -> Snapshot | None:
+        """No registry outside Windows."""
         return None
-    with key:
-        index = 0
-        while len(out) < MAX_ENTRIES_PER_LOCATION:
-            try:
-                if location.kind == "regvalues":
-                    name, data, _type = winreg.EnumValue(key, index)
-                    if not only or name.lower() in only:
-                        out[f"{location.path}\\{name}"] = str(data)[:MAX_VALUE]
-                else:
-                    out[f"{location.path}\\{winreg.EnumKey(key, index)}"] = ""
-            except OSError:  # no more items
-                break
-            index += 1
-    return out
 
-
-def _windows_service_image(entry: str) -> str:  # pragma: no cover - Windows only
-    """The program a Windows service (``HKLM\\...\\Services\\<name>``) runs."""
-    import winreg
-
-    _hive, _, sub = entry.partition("\\")
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as key:
-            value, _type = winreg.QueryValueEx(key, "ImagePath")
-    except OSError:
+    def _windows_service_image(entry: str) -> str:
+        """No services registry outside Windows."""
         return ""
-    return str(value)[:MAX_VALUE]
 
 
 def _no_registry(_location: Location) -> Snapshot | None:
