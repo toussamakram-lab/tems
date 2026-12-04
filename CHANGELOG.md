@@ -7,6 +7,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed hash-pinned lock files (cryptography 51.0.1, idna 3.21).
+
 ## [1.5.0] - 2026-12-04
 
 TEMS now sees how an attacker stays and looks around: changes to autostart locations
